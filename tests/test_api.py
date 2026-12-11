@@ -1,4 +1,4 @@
-"""API integration tests for health, consent, and mock endpoints."""
+"""API integration tests for health, consent, mocks, and Appendix A eligibility."""
 
 from __future__ import annotations
 
@@ -55,3 +55,34 @@ def test_unknown_sme_returns_404_after_consent(client: TestClient) -> None:
     resp = client.get("/api/v1/mocks/cic/SME9999")
     assert resp.status_code == 404
     assert resp.json()["error"] == "SME_NOT_FOUND"
+
+
+def test_eligibility_endpoints_enforce_consent_and_return_rule_details(client: TestClient) -> None:
+    # Requires consent first
+    assert client.get("/api/v1/eligibility/SME_TRADING").status_code == 403
+
+    client.post("/api/v1/consent", json={"sme_id": "SME_TRADING", "scopes": ["cic"]})
+    r_case = client.get("/api/v1/eligibility/SME_TRADING")
+    assert r_case.status_code == 200
+    data = r_case.json()
+    assert data["in_scope_total"] == 4  # P-EXIST, P-VCB-OD, P-TCB-OD, P-VPB-REV
+    eligible_ids = {p["ma_san_pham"] for p in data["eligible_products"]}
+    assert eligible_ids == {"P-EXIST", "P-TCB-OD", "P-VPB-REV"}
+    assert data["vpbank_eligible_products"] == ["P-VPB-REV"]
+
+    r_with_oos = client.get("/api/v1/eligibility/SME_TRADING?include_out_of_scope=true")
+    assert len(r_with_oos.json()["out_of_scope_products"]) == 4
+
+    r_pair = client.get("/api/v1/eligibility/SME_TRADING/P-VCB-OD")
+    assert r_pair.status_code == 200
+    assert r_pair.json()["eligible"] is False
+    assert r_pair.json()["first_rule_id"] == "A8"
+
+    assert client.get("/api/v1/eligibility/SME_TRADING/P-NOT-REAL").status_code == 404
+
+    # Household business SME_HKD (chi_vpbank, f_and_b, no e-invoice)
+    client.post("/api/v1/consent", json={"sme_id": "SME_HKD", "scopes": ["cic"]})
+    r_hkd = client.get("/api/v1/eligibility/SME_HKD")
+    assert r_hkd.status_code == 200
+    hkd_data = r_hkd.json()
+    assert [p["ma_san_pham"] for p in hkd_data["eligible_products"]] == ["P-VPB-HKD"]

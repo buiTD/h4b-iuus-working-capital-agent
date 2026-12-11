@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for AI Working Capital Financing Agent (T-02)."""
+"""FastAPI application entrypoint for AI Working Capital Financing Agent."""
 
 from __future__ import annotations
 
@@ -15,6 +15,12 @@ from app.mocks.cic import MockCICService
 from app.mocks.core_banking import MockCoreBankingService
 from app.mocks.einvoice import MockEInvoiceService
 from app.mocks.models import CICReportResponse, CoreBankingResponse, EInvoiceResponse
+from app.rules.appendix_a import AppendixARuleEngine
+from app.rules.models import (
+    CaseEligibilitySummary,
+    ProductEligibilityResult,
+    ProductNotFoundError,
+)
 from app.security.consent import (
     ConsentRecord,
     ConsentRequest,
@@ -83,6 +89,19 @@ def create_app(
                 "error": "SME_NOT_FOUND",
                 "detail": str(exc),
                 "sme_id": exc.sme_id,
+            },
+        )
+
+    @application.exception_handler(ProductNotFoundError)
+    async def handle_product_not_found(
+        _request: Request, exc: ProductNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "error": "PRODUCT_NOT_FOUND",
+                "detail": str(exc),
+                "ma_san_pham": exc.ma_san_pham,
             },
         )
 
@@ -195,6 +214,46 @@ def create_app(
     ) -> EInvoiceResponse:
         """Fetch simulated e-Invoice & AR/AP snapshot (requires 'e_invoice' consent)."""
         return MockEInvoiceService(resolved_db, active_store).get_summary(sme_id, top_n=top_n)
+
+    @application.get(
+        "/api/v1/eligibility/{sme_id}",
+        response_model=CaseEligibilitySummary,
+        tags=["rules"],
+    )
+    def get_case_eligibility(
+        sme_id: str,
+        resolved_db: Annotated[Path, Depends(get_db_path)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        include_out_of_scope: bool = False,
+    ) -> CaseEligibilitySummary:
+        """Evaluate Appendix A product eligibility for sme_id (requires 'cic' consent)."""
+        normalized_sme = sme_id.strip()
+        consent = active_store.get_active_consent(normalized_sme, "cic")
+        if consent is None:
+            raise ConsentRequiredError(normalized_sme, "cic")
+        return AppendixARuleEngine(resolved_db).evaluate_case(
+            normalized_sme,
+            include_out_of_scope=include_out_of_scope,
+            consent_id=consent.consent_id,
+        )
+
+    @application.get(
+        "/api/v1/eligibility/{sme_id}/{ma_san_pham}",
+        response_model=ProductEligibilityResult,
+        tags=["rules"],
+    )
+    def get_product_eligibility(
+        sme_id: str,
+        ma_san_pham: str,
+        resolved_db: Annotated[Path, Depends(get_db_path)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> ProductEligibilityResult:
+        """Evaluate Appendix A rules for a single (sme_id, ma_san_pham) pair."""
+        normalized_sme = sme_id.strip()
+        consent = active_store.get_active_consent(normalized_sme, "cic")
+        if consent is None:
+            raise ConsentRequiredError(normalized_sme, "cic")
+        return AppendixARuleEngine(resolved_db).evaluate_pair(normalized_sme, ma_san_pham)
 
     return application
 
