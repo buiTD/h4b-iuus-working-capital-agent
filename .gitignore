@@ -1,0 +1,32 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local databases & large datasets (use H4B_DATA_DB instead)
+*.sqlite
+*.sqlite3
+*.db
+
+# Frontend / Node
+node_modules/
+dist/
+build/
+.next/
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
