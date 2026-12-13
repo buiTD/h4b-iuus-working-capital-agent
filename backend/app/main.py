@@ -6,9 +6,11 @@ import logging
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
+from app.cashflow.engine import CashflowAnalysisEngine
+from app.cashflow.models import CaseCashflowAnalysis, CashflowForecast
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER, DatasetConfigError, load_settings
 from app.db import get_dataset_health
 from app.mocks.cic import MockCICService
@@ -42,6 +44,13 @@ def get_db_path(request: Request) -> Path:
 def get_consent_store(request: Request) -> ConsentStore:
     """Return the app's ConsentStore instance."""
     return request.app.state.consent_store
+
+
+def get_cashflow_engine(
+    resolved_db: Annotated[Path, Depends(get_db_path)],
+) -> CashflowAnalysisEngine:
+    """Build a read-only cash-flow analysis engine bound to H4B_DATA_DB."""
+    return CashflowAnalysisEngine(resolved_db)
 
 
 def create_app(
@@ -254,6 +263,80 @@ def create_app(
         if consent is None:
             raise ConsentRequiredError(normalized_sme, "cic")
         return AppendixARuleEngine(resolved_db).evaluate_pair(normalized_sme, ma_san_pham)
+
+    @application.get(
+        "/api/v1/cashflow/forecast/{sme_id}",
+        response_model=CashflowForecast,
+        tags=["cashflow"],
+    )
+    def get_cashflow_forecast(
+        sme_id: str,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> CashflowForecast:
+        """Compute 26-week Reference Cash Position B(k), buffer, and funding needs (T-01, T-09)."""
+        normalized_sme = sme_id.strip()
+        if active_store.get_active_consent(normalized_sme, "core_banking") is None:
+            raise ConsentRequiredError(normalized_sme, "core_banking")
+        try:
+            return engine.forecast(normalized_sme)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
+    @application.get(
+        "/api/v1/cashflow/analyze/{sme_id}",
+        response_model=CaseCashflowAnalysis,
+        tags=["cashflow"],
+    )
+    def get_cashflow_analysis(
+        sme_id: str,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        invoice_id: Annotated[str | None, Query()] = None,
+        delay_days: Annotated[int | None, Query(ge=1, le=28)] = None,
+    ) -> CaseCashflowAnalysis:
+        """Analyze cash gap, repayment sources, pricing, and stress test (T-08, T-44)."""
+        normalized_sme = sme_id.strip()
+        for scope in ("core_banking", "cic"):
+            if active_store.get_active_consent(normalized_sme, scope) is None:
+                raise ConsentRequiredError(normalized_sme, scope)
+        if (invoice_id is None) != (delay_days is None):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cần truyền đủ cả invoice_id và delay_days khi chạy stress-test.",
+            )
+        scenario = (
+            (invoice_id.strip(), delay_days) if invoice_id and delay_days is not None else None
+        )
+        try:
+            return engine.analyze(normalized_sme, scenario=scenario)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
+    @application.get(
+        "/api/v1/cashflow/evaluate/{sme_id}",
+        response_model=CaseCashflowAnalysis,
+        tags=["cashflow"],
+    )
+    def get_cashflow_evaluation(
+        sme_id: str,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        invoice_id: Annotated[str | None, Query()] = None,
+        delay_days: Annotated[int | None, Query(ge=1, le=28)] = None,
+    ) -> CaseCashflowAnalysis:
+        """Return ranked financing options and closest VPBank alternative (T-44, Section 6.3)."""
+        return get_cashflow_analysis(
+            sme_id=sme_id,
+            engine=engine,
+            active_store=active_store,
+            invoice_id=invoice_id,
+            delay_days=delay_days,
+        )
 
     return application
 
