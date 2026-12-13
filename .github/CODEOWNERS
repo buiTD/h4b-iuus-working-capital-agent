@@ -1,0 +1,18 @@
+# CODEOWNERS - Cross-review giữa DEV1 và DEV2
+# Lưu ý: Cập nhật @github-handles thực tế ngay khi PM chốt tài khoản GitHub của các thành viên.
+# Định dạng chuẩn GitHub: <pattern> @username1 @username2
+
+# Mặc định: PM / Dev leads
+# * @pm-handle @dev1-handle @dev2-handle
+
+# Phần DEV2 chủ trì (DEV1 review chéo)
+# /backend/app/mocks/ @dev2-handle @dev1-handle
+# /backend/app/security/ @dev2-handle @dev1-handle
+# /.github/ @dev2-handle @dev1-handle
+# /README.md @dev2-handle @dev1-handle
+
+# Phần tài liệu kỹ thuật (D7 API Spec, D8 Prompt Doc)
+# /docs/ @dev1-handle @dev2-handle
+
+# Phần Frontend (Designer / DEV1)
+# /frontend/ @designer-handle @dev1-handle
