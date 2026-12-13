@@ -17,8 +17,9 @@ h4b-wc-agent/
 │   └── app/
 │       ├── config.py               # Đọc cấu hình & H4B_DATA_DB
 │       ├── db.py                   # Kết nối SQLite read-only (?mode=ro) & safe parsers
-│       ├── main.py                 # FastAPI app (/health, /api/v1/consent, /api/v1/mocks/*)
+│       ├── main.py                 # FastAPI app (/health, /api/v1/consent, /api/v1/mocks/*, /api/v1/eligibility/*)
 │       ├── mocks/                  # Dịch vụ giả lập ngoài (CIC, Core Banking, e-Invoice)
+│       ├── rules/                  # Máy luật 10 điều kiện ràng buộc Appendix A (A1–A10)
 │       └── security/               # PII masking & quản lý Consent theo từng sme_id
 ├── docs/                           # Tài liệu kỹ thuật (D7 API Spec, D8 Prompt Engineering Doc)
 ├── frontend/                       # Không gian UI (Designer / DEV1)
@@ -101,11 +102,13 @@ Truy cập Swagger UI tại: `http://127.0.0.1:8000/docs`
      -H "Content-Type: application/json" \
      -d '{"sme_id": "SME0009", "scopes": ["cic", "core_banking", "e_invoice"], "granted_by": "chu_doanh_nghiep", "channel": "sandbox_ui"}'
    ```
-4. **Truy vấn 3 hệ thống giả lập cho `SME0009`:**
+4. **Truy vấn 3 hệ thống giả lập & Máy luật Appendix A cho `SME0009`:**
    ```bash
    curl http://127.0.0.1:8000/api/v1/mocks/cic/SME0009
    curl http://127.0.0.1:8000/api/v1/mocks/core-banking/SME0009
    curl http://127.0.0.1:8000/api/v1/mocks/e-invoice/SME0009
+   curl http://127.0.0.1:8000/api/v1/eligibility/SME0009
+   curl http://127.0.0.1:8000/api/v1/eligibility/SME0009/P-VPB-REV
    ```
 
 ---
@@ -119,7 +122,7 @@ pytest -v
 ```
 
 * Trong môi trường CI (GitHub Actions) không có file `working_capital.sqlite`, bộ test dùng fixture SQLite giả lập trong `tests/conftest.py` (tự gán `H4B_DATA_DB`).
-* Khi chạy trên máy local có sẵn `../ai-working-capital-financing/data/working_capital.sqlite` (hoặc đặt `H4B_REAL_DATA_DB`), `tests/test_real_dataset_smoke.py` sẽ tự động kiểm chứng thêm 6 hồ sơ thực tế (`SME0009`, `SME1091`, `SME0007`, `SME0043`, `SME0193`, `SME1301`).
+* Khi chạy trên máy local có sẵn `../ai-working-capital-financing/data/working_capital.sqlite` (hoặc đặt `H4B_REAL_DATA_DB`), `tests/test_real_dataset_smoke.py` kiểm chứng 6 hồ sơ thực tế (`SME0009`, `SME1091`, `SME0007`, `SME0043`, `SME0193`, `SME1301`) và `tests/test_practice_eligibility_684.py` đối chiếu khớp **684/684** cặp trong `practice_set/practice_t1_eligibility.csv`.
 
 ---
 
@@ -157,9 +160,9 @@ pytest -v
 * Ngày chốt đánh giá mặc định là `2026-12-03`; tỷ giá USD/VND minh họa cố định `25.400` theo `data/manifest.json`.
 * Trong sandbox, consent được lưu in-memory qua `POST /api/v1/consent`; khi nâng cấp ở W2 có thể lưu bền vào DB ứng dụng riêng (tách biệt hoàn toàn khỏi `H4B_DATA_DB`).
 
-### Limitations (Giới hạn hiện tại ở T-02)
-* Scope của T-02 mới bao gồm khung repo, CI, cấu hình `H4B_DATA_DB`, lớp bảo mật Consent/PII và 3 dịch vụ giả lập (`CIC`, `Core Banking`, `e-Invoice`).
-* Các engine dòng tiền 26 tuần, 10 điều kiện ràng buộc Appendix A, endpoint `/analyze`, `/forecast`, `/evaluate`, và tích hợp LLM sẽ được ghép ở các task tiếp theo trong W1–W2.
+### Limitations (Giới hạn hiện tại ở T-03)
+* Scope tới T-03 đã hoàn thiện khung repo, CI, `H4B_DATA_DB`, Consent/PII masking, 3 mock APIs (`CIC`, `Core Banking`, `e-Invoice`) và **Máy luật 10 điều kiện Appendix A** (`A1`–`A10`, lưu `first_rule_id`, `first_reason`, `all_violations`).
+* Engine dự báo dòng tiền 26 tuần, định cỡ/xếp hạng phương án (`/forecast`, `/evaluate`), tích hợp LLM và màn hình UI đang được phát triển ở các task tiếp theo trong W1–W2.
 
 ### Testing 4 Tình huống Demo (Scaffold cho W2)
 * [ ] **Tình huống 1 — `SME0009` (Market):** Thiếu vốn do nhập tồn kho; so sánh ≥2 phương án + VPBank alternative *(mới pass smoke test mock data ở T-02)*.
