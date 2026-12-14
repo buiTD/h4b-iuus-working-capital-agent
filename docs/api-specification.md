@@ -4,10 +4,10 @@ Base URL: `http://127.0.0.1:8000` · FastAPI · OpenAPI tự sinh tại `/docs`.
 
 Nguyên tắc chung:
 
-- Mọi endpoint đọc dữ liệu đều yêu cầu **consent** theo cặp `(sme_id, scope)` qua `POST /api/v1/consent`. Thiếu consent → `403 CONSENT_REQUIRED`.
-- Dataset SQLite mở read-only (`?mode=ro`); mọi truy vấn lọc theo `sme_id` (chống rò rỉ chéo khách hàng).
+- Mọi endpoint đọc dữ liệu đều yêu cầu **consent** theo cặp `(sme_id, scope)` qua `POST /api/v1/consent`. Thiếu hoặc đã thu hồi consent → `403 CONSENT_REQUIRED`.
+- Dataset SQLite mở read-only (`?mode=ro`); mọi truy vấn lọc theo `sme_id`, và các endpoint phiên review hỗ trợ kiểm tra `?sme_id=...` để chặn rò rỉ chéo khách hàng (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
 - Mọi response tư vấn đều kèm `disclaimer` "không phải kết quả thẩm định hay cam kết phê duyệt tín dụng".
-- Sai tham số nghiệp vụ → `422`; sai trạng thái workflow review → `409 REVIEW_WORKFLOW_ERROR`; dataset lỗi → `503 DATASET_CONFIG_ERROR`.
+- Sai tham số nghiệp vụ → `422`; sai trạng thái workflow review hoặc vi phạm guardrail ngôn từ → `409 REVIEW_WORKFLOW_ERROR`; dataset lỗi → `503 DATASET_CONFIG_ERROR`.
 
 ## 1. System & Consent
 
@@ -16,6 +16,7 @@ Nguyên tắc chung:
 | GET | `/health` | Kiểm tra dataset: bảng thiếu, số bản ghi |
 | POST | `/api/v1/consent` | Ghi consent `{sme_id, scopes[], granted_by, channel?, note?}` → `201` |
 | GET | `/api/v1/consent/{sme_id}` | Liệt kê consent của một SME |
+| POST | `/api/v1/consent/{sme_id}/{consent_id}/revoke` | Thu hồi consent theo `sme_id`; các bước duyệt/xuất bản tiếp theo sẽ trả `403 CONSENT_REQUIRED` |
 
 Scopes: `cic`, `core_banking`, `e_invoice`.
 
@@ -63,18 +64,26 @@ Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financ
 |---|---|---|---|
 | POST | `/api/v1/advisory/{sme_id}/chat` | `core_banking`+`cic`+`e_invoice` | Body `{message}`. LLM (nếu cấu hình) hoặc fallback deterministic parse câu hỏi → `stress_test`/`explain`/`optimize`/`unknown`. Mọi con số trong `reply` do engine tính; output qua bộ lọc ngôn từ cấm + disclaimer. |
 
-## 7. RM Review & Approve (BR-10)
+## 7. RM Review & Approve (BR-10, T-45)
 
-State machine: `draft → in_review → approved → published`, nhánh `in_review → returned → (submit lại)`. `edit` tạo revision mới và đưa phiên về `draft` (kể cả sau khi đã approve).
+State machine: `draft → in_review → approved → published`, nhánh `in_review → returned → (submit lại)`. Cả `edit` lẫn `scenario_change` (đổi kịch bản stress-test) đều tạo revision mới, xóa cờ `approved_revision` và đưa phiên về `draft` (kể cả khi đã `approved` hoặc `published`), bắt buộc duyệt lại trước khi xuất bản tư vấn khách hàng.
+
+Guardrails bổ sung:
+- `note` và `reason` của RM bị chặn nếu chứa cụm từ ngụ ý phê duyệt (`409 REVIEW_WORKFLOW_ERROR`) và tự động mask PII (`SYN...`, `880...`).
+- `/approve`, `/publish`, `/scenario` và `/customer-advisory` đều kiểm tra lại cả 3 scope consent còn hiệu lực.
+- Truyền `?sme_id=...` để kiểm tra ràng buộc chủ sở hữu phiên (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
 
 | Method | Path | Mô tả |
 |---|---|---|
-| POST | `/api/v1/review/sessions` | `{sme_id, created_by}` → snapshot analysis vào revision 1 (`draft`). Consent đủ 3 scope |
-| GET | `/api/v1/review/sessions/{session_id}` | Trạng thái + revisions + audit trail |
-| POST | `.../submit` | draft/returned → in_review |
-| POST | `.../edit` | `{actor, note, amount_vnd?, ma_san_pham?}` → revision mới, về draft |
-| POST | `.../return` | in_review → returned (bắt buộc `reason`) |
-| POST | `.../approve` | in_review → approved |
-| POST | `.../publish` | approved → published (chỉ revision đã duyệt mới xuất bản) |
+| POST | `/api/v1/review/sessions` | `{sme_id, created_by, invoice_id?, delay_days?}` → snapshot analysis (kèm kịch bản nếu có) vào revision 1 (`draft`). Consent đủ 3 scope |
+| GET | `/api/v1/review/sessions?sme_id={sme_id}` | Liệt kê phiên review của riêng một `sme_id` (`cic` consent) |
+| GET | `/api/v1/review/sessions/{session_id}?sme_id={sme_id?}` | Trạng thái + revisions + `approved_revision` + audit trail |
+| POST | `.../submit?sme_id={sme_id?}` | draft/returned → in_review |
+| POST | `.../edit?sme_id={sme_id?}` | `{actor, note, amount_vnd?, ma_san_pham?}` → revision mới, reset về `draft` |
+| POST | `.../scenario?sme_id={sme_id?}` | `{actor, invoice_id?, delay_days?, reason?}` → tính lại `analyze`, tạo revision mới, reset về `draft` |
+| POST | `.../return?sme_id={sme_id?}` | in_review → returned (bắt buộc `reason`) |
+| POST | `.../approve?sme_id={sme_id?}` | in_review → approved (kiểm tra lại đủ 3 consent, gán `approved_revision`) |
+| POST | `.../publish?sme_id={sme_id?}` | approved → published (chỉ revision đã duyệt mới xuất bản) |
+| GET | `.../customer-advisory?sme_id={sme_id?}` | Xuất bản tư vấn khách hàng (`CustomerAdvisoryOut`: quyết định, sản phẩm + overrides đã duyệt, nguồn trả nợ, VPBank alternative, checklist thiếu/đủ, disclaimer, provenance). **Chỉ cho phép khi `approved`/`published` và `approved_revision == current_revision`**, ngược lại trả `409` |
 
 Lưu trong SQLite ứng dụng riêng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`), tách biệt dataset read-only. Mọi hành động ghi `review_audit_log` (actor, action, reason, revision, thời điểm).

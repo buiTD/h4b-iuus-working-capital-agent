@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
+from app.mocks.models import Provenance
 
 ReviewStatus = Literal["draft", "in_review", "returned", "approved", "published"]
 
@@ -16,6 +17,8 @@ class ReviewSessionCreate(BaseModel):
 
     sme_id: str
     created_by: str = Field(min_length=1, max_length=100)
+    invoice_id: str | None = None
+    delay_days: int | None = Field(default=None, ge=1, le=28)
 
 
 class ReviewActionRequest(BaseModel):
@@ -32,6 +35,15 @@ class ReviewEditRequest(BaseModel):
     note: str = ""
     amount_vnd: int | None = Field(default=None, ge=0)
     ma_san_pham: str | None = None
+
+
+class ReviewScenarioChangeRequest(BaseModel):
+    """RM changes or resets the stress scenario; creates a new draft revision."""
+
+    actor: str = Field(min_length=1, max_length=100)
+    invoice_id: str | None = None
+    delay_days: int | None = Field(default=None, ge=1, le=28)
+    reason: str = ""
 
 
 class RevisionOut(BaseModel):
@@ -65,9 +77,40 @@ class ReviewSessionOut(BaseModel):
     sme_id: str
     status: ReviewStatus
     current_revision: int
+    approved_revision: int | None = None
     published_revision: int | None = None
     created_by: str
     created_at: str
     revisions: list[RevisionOut] = Field(default_factory=list)
     audit_trail: list[AuditEntry] = Field(default_factory=list)
     current_payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class CustomerAdvisoryOut(BaseModel):
+    """Customer-facing advisory exported strictly from an approved/published revision."""
+
+    is_mock: bool = True
+    as_of_date: str = AS_OF_DATE
+    disclaimer: str = NON_APPROVAL_DISCLAIMER
+    session_id: str
+    sme_id: str
+    status: Literal["approved", "published"]
+    exported_revision_no: int
+    revision_id: str
+    approved_by: str
+    approved_at: str
+    published_by: str | None = None
+    published_at: str | None = None
+    decision: str
+    funding_need_13w_vnd: int
+    funding_need_26w_vnd: int
+    factual_deficit_vnd: int
+    safety_buffer_vnd: int
+    recommended_product: dict[str, Any] | None = None
+    repayment_sources: list[dict[str, Any]] = Field(default_factory=list)
+    vpbank_alternative: dict[str, Any] | None = None
+    scenario_applied: dict[str, Any] | None = None
+    rm_note: str = ""
+    missing_documents: list[str] = Field(default_factory=list)
+    available_documents: list[str] = Field(default_factory=list)
+    provenance: Provenance
