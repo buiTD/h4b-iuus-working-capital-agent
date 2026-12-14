@@ -131,6 +131,39 @@ export interface Adjustment {
   suggested_product: string | null;
 }
 
+export interface StressComparison {
+  baseline_lowest_balance_vnd: number;
+  stressed_lowest_balance_vnd: number;
+  lowest_balance_delta_vnd: number;
+  baseline_lowest_week: number;
+  stressed_lowest_week: number;
+  baseline_first_negative_week: number | null;
+  stressed_first_negative_week: number | null;
+  baseline_funding_need_13w_vnd: number;
+  stressed_funding_need_13w_vnd: number;
+  funding_need_13w_delta_vnd: number;
+  baseline_funding_need_26w_vnd: number;
+  stressed_funding_need_26w_vnd: number;
+  funding_need_26w_delta_vnd: number;
+  baseline_top_product: string | null;
+  stressed_top_product: string | null;
+  baseline_top_amount_vnd: number | null;
+  stressed_top_amount_vnd: number | null;
+  baseline_repayment_total_vnd: number;
+  stressed_repayment_total_vnd: number;
+  repayment_total_delta_vnd: number;
+}
+
+export interface AffectedRepaymentSource {
+  record_id: string;
+  kind: "accounts_receivable" | "sales_orders";
+  original_date: string;
+  revised_date: string | null;
+  amount_vnd: number;
+  impact: "delayed" | "dropped" | "retained" | "added";
+  detail: string;
+}
+
 export interface StressResult {
   scenario: {
     invoice_id: string;
@@ -143,14 +176,59 @@ export interface StressResult {
   baseline_decision: string;
   stressed_decision: string;
   repayment_broken: boolean;
+  risk_increased: boolean;
+  comparison: StressComparison | null;
+  affected_repayment_sources: AffectedRepaymentSource[];
+  non_credit_alternatives: Lever[];
   adjustments: Adjustment[];
   stressed_analysis: Analysis;
+}
+
+export interface ManualFallbackOption {
+  reason: string;
+  endpoint: string;
+  suggested_invoice_id: string | null;
+  suggested_delay_days: number;
+  candidate_invoice_ids: string[];
+}
+
+export interface SuggestedScenario {
+  label: string;
+  prompt: string;
+  invoice_id: string;
+  delay_days: number;
+  amount_vnd: number;
+  expected_date: string;
+}
+
+export interface ScenarioTrace {
+  trace_id: string;
+  sme_id: string;
+  question_masked: string;
+  mode: string;
+  status: string;
+  model_name: string;
+  action: string;
+  parsed_invoice_id: string | null;
+  parsed_delay_days: number | null;
+  repayment_broken: boolean | null;
+  risk_increased: boolean | null;
+  error_detail: string | null;
+  latency_ms: number;
+  created_at: string;
 }
 
 export interface ChatResponse {
   action: string;
   reply: string;
   llm_used: boolean;
+  trace_id?: string | null;
+  trace_mode?: string;
+  trace_status?: string;
+  timed_out?: boolean;
+  manual_fallback?: ManualFallbackOption | null;
+  stress_result?: StressResult | null;
+  diagnosis?: DiagnosisReport | null;
 }
 
 export interface CreditFile {
@@ -261,6 +339,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message }),
     }),
+  suggestedScenarios: (smeId: string) =>
+    request<SuggestedScenario[]>(`/api/v1/advisory/${smeId}/suggested-scenarios`),
+  advisoryTraces: (smeId: string, limit = 10) =>
+    request<ScenarioTrace[]>(`/api/v1/advisory/${smeId}/traces?limit=${limit}`),
   creditFile: (smeId: string, product: string) =>
     request<CreditFile>(`/api/v1/credit-file/${smeId}/${product}`),
   createSession: (smeId: string, actor: string) =>

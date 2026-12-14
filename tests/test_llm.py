@@ -124,3 +124,158 @@ def test_advisory_service_uses_llm_parse_result(synthetic_db_path: Path) -> None
     assert result.action == "stress_test"
     assert result.stress_result is not None
     assert result.stress_result.scenario.delay_days == 7
+
+
+def test_advisory_chat_masks_pii_in_prompt_and_persists_trace(
+    synthetic_db_path: Path, tmp_path: Path
+) -> None:
+    """RM messages containing MST/account numbers are masked before LLM and in traces."""
+    from app.llm.prompts import SYSTEM_PROMPT
+    from app.llm.trace_store import ScenarioTraceStore
+
+    captured_messages: list[dict[str, str]] = []
+
+    class CapturingLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="k", model="m")
+
+        def complete_json(self, messages: list[dict[str, str]]) -> dict:
+            captured_messages.extend(messages)
+            return {
+                "action": "stress_test",
+                "invoice_id": "AR-T-1",
+                "delay_days": 14,
+                "reply": "Đã chạy kịch bản.",
+            }
+
+    _seed_full_26_weeks(synthetic_db_path)
+    trace_store = ScenarioTraceStore(tmp_path / "traces.sqlite")
+    service = AdvisoryService(synthetic_db_path, llm_client=CapturingLLM(), trace_store=trace_store)
+
+    res = service.chat(
+        "SME_TRADING",
+        "Khách MST SYN0000101 STK 880000101 hóa đơn AR-T-1 chậm 14 ngày",
+    )
+    assert res.trace_id is not None
+    assert res.trace_mode == "llm"
+    assert res.trace_status == "success"
+    user_msg = captured_messages[-1]["content"]
+    assert "SYN0000101" not in user_msg
+    assert "880000101" not in user_msg
+    assert SYSTEM_PROMPT in captured_messages[0]["content"]
+
+    traces = trace_store.list_for_sme("SME_TRADING")
+    assert len(traces) == 1
+    assert "SYN0000101" not in traces[0].question_masked
+    assert "880000101" not in traces[0].question_masked
+    assert traces[0].parsed_invoice_id == "AR-T-1"
+    assert traces[0].parsed_delay_days == 14
+    assert trace_store.list_for_sme("SME_OTHER") == []
+
+
+def test_advisory_chat_timeout_records_trace_and_manual_fallback(
+    synthetic_db_path: Path, tmp_path: Path
+) -> None:
+    """Timeout yields timeout_fallback trace, timed_out=True, and actionable manual_fallback."""
+    from app.llm.client import LLMTimeoutError
+    from app.llm.trace_store import ScenarioTraceStore
+
+    class TimeoutLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="k", model="gpt-test", timeout=5.0)
+
+        def complete_json(self, messages: list[dict[str, str]]) -> dict:
+            raise LLMTimeoutError("LLM request timed out after 5.0s")
+
+    _seed_full_26_weeks(synthetic_db_path)
+    trace_store = ScenarioTraceStore(tmp_path / "traces.sqlite")
+    service = AdvisoryService(synthetic_db_path, llm_client=TimeoutLLM(), trace_store=trace_store)
+
+    res = service.chat("SME_TRADING", "Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?")
+    assert res.llm_used is False
+    assert res.timed_out is True
+    assert res.trace_mode == "timeout_fallback"
+    assert res.trace_status == "timeout"
+    assert res.manual_fallback is not None
+    assert res.manual_fallback.suggested_invoice_id == "AR-T-1"
+    assert res.stress_result is not None
+    assert res.stress_result.scenario.invoice_id == "AR-T-1"
+
+    traces = trace_store.list_for_sme("SME_TRADING")
+    assert len(traces) == 1
+    assert traces[0].mode == "timeout_fallback"
+    assert traces[0].status == "timeout"
+
+
+def test_advisory_chat_invalid_json_and_foreign_id_traces(
+    synthetic_db_path: Path, tmp_path: Path
+) -> None:
+    """Invalid LLM JSON falls back safely; explicit foreign invoice ID fails 422 & logs trace."""
+    from fastapi.testclient import TestClient
+
+    from app.llm.client import LLMInvalidOutputError
+    from app.llm.trace_store import ScenarioTraceStore
+    from app.main import create_app
+
+    class BrokenLLM(LLMClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="k", model="gpt-broken")
+
+        def complete_json(self, messages: list[dict[str, str]]) -> dict:
+            raise LLMInvalidOutputError("bad json")
+
+    _seed_full_26_weeks(synthetic_db_path)
+    trace_store = ScenarioTraceStore(tmp_path / "traces.sqlite")
+    svc = AdvisoryService(synthetic_db_path, llm_client=BrokenLLM(), trace_store=trace_store)
+    ok = svc.chat("SME_TRADING", "Nếu nguồn trả nợ chính chậm 10 ngày?")
+    assert ok.trace_mode == "error_fallback"
+    assert ok.trace_status == "invalid_output"
+    assert ok.manual_fallback is not None
+    assert ok.stress_result is not None
+
+    app = create_app(db_path=synthetic_db_path, trace_store=trace_store)
+    client = TestClient(app)
+    client.post(
+        "/api/v1/consent",
+        json={
+            "sme_id": "SME_TRADING",
+            "scopes": ["cic", "core_banking", "e_invoice"],
+            "granted_by": "RM01",
+        },
+    )
+    bad = client.post(
+        "/api/v1/advisory/SME_TRADING/chat",
+        json={"message": "Hóa đơn AR-OTHER-1 chậm 7 ngày"},
+    )
+    assert bad.status_code == 422
+
+    bad_days = client.post(
+        "/api/v1/advisory/SME_TRADING/chat",
+        json={"message": "Hóa đơn AR-T-1 chậm 45 ngày"},
+    )
+    assert bad_days.status_code == 422
+
+    sugg = client.get("/api/v1/advisory/SME_TRADING/suggested-scenarios")
+    assert sugg.status_code == 200
+    assert len(sugg.json()) >= 1
+    assert sugg.json()[0]["invoice_id"] == "AR-T-1"
+
+    tr = client.get("/api/v1/advisory/SME_TRADING/traces")
+    assert tr.status_code == 200
+    modes = [row["mode"] for row in tr.json()]
+    assert "rejected" in modes
+
+
+def test_prompt_engineering_doc_matches_code() -> None:
+    """Deliverable D8 stays 100% verbatim in sync with backend/app/llm/."""
+    from app.llm.guardrails import BANNED_PHRASES
+    from app.llm.prompts import FEW_SHOT_EXAMPLES, SYSTEM_PROMPT
+
+    doc_path = Path(__file__).resolve().parents[1] / "docs" / "prompt-engineering.md"
+    doc_text = doc_path.read_text(encoding="utf-8")
+    assert SYSTEM_PROMPT.strip() in doc_text
+    for shot in FEW_SHOT_EXAMPLES:
+        assert shot["user"] in doc_text
+        assert shot["assistant"] in doc_text
+    for phrase in BANNED_PHRASES:
+        assert phrase in doc_text

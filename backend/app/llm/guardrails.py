@@ -26,7 +26,11 @@ UNTRUSTED_DATA_WRAPPER = (
     "<<<HẾT DỮ LIỆU KHÔNG TIN CẬY>>>"
 )
 
-_DELAY_PATTERN = re.compile(r"(\d{1,2})\s*(?:ngày|ngay|days?)", re.IGNORECASE)
+_DELAY_PATTERN = re.compile(r"(\d{1,3})\s*(?:ngày|ngay|days?)", re.IGNORECASE)
+_INVOICE_TOKEN_PATTERN = re.compile(
+    r"\b(?:AR|SO|HD|INV)[-_][A-Z0-9_-]+\b",
+    re.IGNORECASE,
+)
 
 
 def mask_pii_for_prompt(text: str) -> str:
@@ -85,3 +89,15 @@ def parse_delay_days_from_text(text: str) -> int | None:
         return None
     days = int(match.group(1))
     return days if 1 <= days <= 28 else None
+
+
+def extract_raw_delay_days_from_text(text: str) -> int | None:
+    """Extract raw integer day count from free text (including out-of-range values)."""
+    match = _DELAY_PATTERN.search(text)
+    return int(match.group(1)) if match else None
+
+
+def extract_explicit_invoice_token(text: str) -> str | None:
+    """Extract an explicit invoice/order code such as AR-0009-01 or HD-0042 if present."""
+    match = _INVOICE_TOKEN_PATTERN.search(text)
+    return match.group(0).upper() if match else None

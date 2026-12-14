@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.cashflow.models import CaseCashflowAnalysis, ProductOptionEvaluation, ScenarioResult
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
+from app.diagnosis.models import NonCreditLever
 
 
 class StressTestRequest(BaseModel):
@@ -32,6 +33,43 @@ class AdjustmentSuggestion(BaseModel):
     suggested_product: str | None = None
 
 
+class StressComparison(BaseModel):
+    """Before/after deterministic metrics comparing baseline vs stressed 26-week runs."""
+
+    baseline_lowest_balance_vnd: int
+    stressed_lowest_balance_vnd: int
+    lowest_balance_delta_vnd: int
+    baseline_lowest_week: int
+    stressed_lowest_week: int
+    baseline_first_negative_week: int | None
+    stressed_first_negative_week: int | None
+    baseline_funding_need_13w_vnd: int
+    stressed_funding_need_13w_vnd: int
+    funding_need_13w_delta_vnd: int
+    baseline_funding_need_26w_vnd: int
+    stressed_funding_need_26w_vnd: int
+    funding_need_26w_delta_vnd: int
+    baseline_top_product: str | None = None
+    stressed_top_product: str | None = None
+    baseline_top_amount_vnd: int | None = None
+    stressed_top_amount_vnd: int | None = None
+    baseline_repayment_total_vnd: int = 0
+    stressed_repayment_total_vnd: int = 0
+    repayment_total_delta_vnd: int = 0
+
+
+class AffectedRepaymentSource(BaseModel):
+    """Repayment source impacted by delaying an inflow invoice or order."""
+
+    record_id: str
+    kind: Literal["accounts_receivable", "sales_orders"]
+    original_date: str
+    revised_date: str | None = None
+    amount_vnd: int
+    impact: Literal["delayed", "dropped", "retained", "added"]
+    detail: str
+
+
 class StressTestResponse(BaseModel):
     """Baseline vs stressed analysis with automatic adjustment suggestions."""
 
@@ -45,5 +83,9 @@ class StressTestResponse(BaseModel):
     baseline_top: ProductOptionEvaluation | None
     stressed_top: ProductOptionEvaluation | None
     repayment_broken: bool
+    risk_increased: bool = False
+    comparison: StressComparison | None = None
+    affected_repayment_sources: list[AffectedRepaymentSource] = Field(default_factory=list)
+    non_credit_alternatives: list[NonCreditLever] = Field(default_factory=list)
     adjustments: list[AdjustmentSuggestion] = Field(default_factory=list)
     stressed_analysis: CaseCashflowAnalysis
