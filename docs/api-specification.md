@@ -52,17 +52,19 @@ Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financ
 
 Điểm `score` 0–100 theo `recommendation-logic.md`: bình thường 34% đáp ứng + 36% chi phí + 16% kịp tiến độ + 14% kỳ hạn; khẩn cấp (ngày chi ≤ 4 ngày và không tự xoay được) 30/16/40/14.
 
-## 5. Khối 2 — Stress-test
+## 5. Khối 2 — Stress-test (T-08, T-10)
 
 | Method | Path | Consent | Mô tả |
 |---|---|---|---|
-| POST | `/api/v1/stress-test/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Body `{invoice_id, delay_days 1-28}` → so sánh baseline/stress, `repayment_broken`, đề xuất tự điều chỉnh (`giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen`) |
+| POST | `/api/v1/stress-test/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Body `{invoice_id, delay_days 1-28}` → tính lại 26 tuần một lần, trả về so sánh trước/sau (`comparison`: đáy số dư, tuần âm đầu, nhu cầu vốn 13w/26w, nguồn trả), `repayment_broken`, `risk_increased`, danh sách `affected_repayment_sources`, phương án phi tín dụng ưu tiên (`non_credit_alternatives` khi `risk_increased=True`), và đề xuất tự điều chỉnh (`giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen`) |
 
-## 6. Advisory chat (AI điều phối)
+## 6. Advisory chat (AI điều phối kịch bản rủi ro — T-10)
 
 | Method | Path | Consent | Mô tả |
 |---|---|---|---|
-| POST | `/api/v1/advisory/{sme_id}/chat` | `core_banking`+`cic`+`e_invoice` | Body `{message}`. LLM (nếu cấu hình) hoặc fallback deterministic parse câu hỏi → `stress_test`/`explain`/`optimize`/`unknown`. Mọi con số trong `reply` do engine tính; output qua bộ lọc ngôn từ cấm + disclaimer. |
+| POST | `/api/v1/advisory/{sme_id}/chat` | `core_banking`+`cic`+`e_invoice` | Body `{message}`. Mask PII trên cả `CONTEXT` lẫn `message`, dùng LLM (nếu cấu hình) hoặc fallback deterministic parse sang `stress_test` (`invoice_id` thuộc `stress_candidates`, `delay_days` 1–28) / `explain` / `optimize` / `unknown`. Lưu trace vào `ai_scenario_traces` (`H4B_APP_DB`); khi timeout hoặc lỗi LLM trả thêm `timed_out=True` + `manual_fallback` để thao tác tay; mã ngoài hồ sơ hoặc ngày ngoài 1–28 trả `422`. Output lọc ngôn từ cấm + `disclaimer`. |
+| GET | `/api/v1/advisory/{sme_id}/suggested-scenarios` | `core_banking`+`cic`+`e_invoice` | Trả về tối đa 3 kịch bản gợi ý 1-click dựa trên `stress_candidates` và nguồn trả nợ chính của hồ sơ. |
+| GET | `/api/v1/advisory/{sme_id}/traces?limit=20` | `core_banking`+`cic`+`e_invoice` | Liệt kê lịch sử dấu vết AI (`ScenarioTraceOut`, đã che PII) lọc cứng theo `sme_id`. |
 
 ## 7. RM Review & Approve (BR-10, T-45)
 

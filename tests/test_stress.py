@@ -133,3 +133,27 @@ def test_broken_repayment_without_survivor_recommends_no_borrow(
 
     actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, True)]
     assert "khong_nen_vay" in actions
+
+
+def test_stress_response_includes_comparison_affected_sources_and_non_credit(
+    synthetic_db_path: Path,
+) -> None:
+    """T-10 stress run computes before/after delta, affected sources, and non-credit levers."""
+    _seed_full_26_weeks(synthetic_db_path)
+    orch = StressTestOrchestrator(synthetic_db_path)
+    result = orch.run("SME_TRADING", "AR-T-1", 28)
+
+    assert result.comparison is not None
+    assert result.comparison.lowest_balance_delta_vnd == (
+        result.comparison.stressed_lowest_balance_vnd
+        - result.comparison.baseline_lowest_balance_vnd
+    )
+    assert result.comparison.funding_need_26w_delta_vnd == (
+        result.comparison.stressed_funding_need_26w_vnd
+        - result.comparison.baseline_funding_need_26w_vnd
+    )
+    assert any(s.record_id == "AR-T-1" for s in result.affected_repayment_sources)
+    if result.risk_increased:
+        assert len(result.non_credit_alternatives) > 0
+    else:
+        assert result.non_credit_alternatives == []

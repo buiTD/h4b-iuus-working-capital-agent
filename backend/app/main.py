@@ -17,8 +17,14 @@ from app.db import get_dataset_health, get_readonly_connection
 from app.diagnosis.models import DiagnosisReport, OptimizeRequest, OptimizeResponse
 from app.diagnosis.non_credit import NonCreditOptimizer
 from app.diagnosis.root_cause import DiagnosisEngine
-from app.llm.models import AdvisoryChatRequest, AdvisoryChatResponse
+from app.llm.models import (
+    AdvisoryChatRequest,
+    AdvisoryChatResponse,
+    ScenarioTraceOut,
+    SuggestedScenario,
+)
 from app.llm.service import AdvisoryService
+from app.llm.trace_store import ScenarioTraceStore
 from app.mocks.cic import MockCICService
 from app.mocks.core_banking import MockCoreBankingService
 from app.mocks.einvoice import MockEInvoiceService
@@ -93,11 +99,21 @@ def get_stress_orchestrator(
     return StressTestOrchestrator(resolved_db)
 
 
+def get_trace_store(request: Request) -> ScenarioTraceStore:
+    """Return the app's ScenarioTraceStore, lazily bound to H4B_APP_DB."""
+    store = request.app.state.trace_store
+    if store is None:
+        store = ScenarioTraceStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+        request.app.state.trace_store = store
+    return store
+
+
 def get_advisory_service(
     resolved_db: Annotated[Path, Depends(get_db_path)],
+    active_trace_store: Annotated[ScenarioTraceStore, Depends(get_trace_store)],
 ) -> AdvisoryService:
     """Build the advisory chat service (LLM when configured, fallback otherwise)."""
-    return AdvisoryService(resolved_db)
+    return AdvisoryService(resolved_db, trace_store=active_trace_store)
 
 
 def require_consents(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> None:
@@ -237,6 +253,7 @@ def create_app(
     db_path: Path | str | None = None,
     consent_store: ConsentStore | None = None,
     review_store: ReviewStore | None = None,
+    trace_store: ScenarioTraceStore | None = None,
 ) -> FastAPI:
     """Build FastAPI app with configurable H4B_DATA_DB path and ConsentStore."""
     application = FastAPI(
@@ -252,6 +269,7 @@ def create_app(
     application.state.consent_store = store
     application.state.explicit_db_path = db_path
     application.state.review_store = review_store
+    application.state.trace_store = trace_store
 
     @application.middleware("http")
     async def redact_request_logs(request: Request, call_next: Any) -> Any:
@@ -652,6 +670,37 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
             ) from exc
+
+    @application.get(
+        "/api/v1/advisory/{sme_id}/traces",
+        response_model=list[ScenarioTraceOut],
+        tags=["advisory"],
+    )
+    def get_advisory_traces(
+        sme_id: str,
+        service: Annotated[AdvisoryService, Depends(get_advisory_service)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> list[ScenarioTraceOut]:
+        """List PII-masked AI scenario traces strictly scoped to sme_id."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        return service.list_traces(normalized_sme, limit=limit)
+
+    @application.get(
+        "/api/v1/advisory/{sme_id}/suggested-scenarios",
+        response_model=list[SuggestedScenario],
+        tags=["advisory"],
+    )
+    def get_suggested_scenarios(
+        sme_id: str,
+        service: Annotated[AdvisoryService, Depends(get_advisory_service)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> list[SuggestedScenario]:
+        """Return 1-click deterministic stress scenarios derived from top candidates."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        return service.suggest_scenarios(normalized_sme)
 
     @application.get(
         "/api/v1/credit-file/{sme_id}/{ma_san_pham}",
