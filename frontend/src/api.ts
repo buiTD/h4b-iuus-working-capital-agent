@@ -173,12 +173,44 @@ export interface ReviewSession {
   sme_id: string;
   status: "draft" | "in_review" | "returned" | "approved" | "published";
   current_revision: number;
+  approved_revision: number | null;
   published_revision: number | null;
   audit_trail: AuditEntry[];
   current_payload: {
     analysis?: { top_option?: ProductOption | null; decision?: string };
     overrides?: { amount_vnd?: number; ma_san_pham?: string };
+    scenario?: { invoice_id: string; delay_days: number } | null;
   };
+}
+
+export interface CustomerAdvisory {
+  session_id: string;
+  sme_id: string;
+  status: "approved" | "published";
+  exported_revision_no: number;
+  revision_id: string;
+  approved_by: string;
+  approved_at: string;
+  published_by: string | null;
+  published_at: string | null;
+  decision: string;
+  funding_need_13w_vnd: number;
+  funding_need_26w_vnd: number;
+  factual_deficit_vnd: number;
+  safety_buffer_vnd: number;
+  recommended_product: (ProductOption & { original_amount_vnd?: number | null }) | null;
+  repayment_sources: {
+    record_id: string;
+    due_date: string;
+    amount_vnd: number;
+    kind: string;
+  }[];
+  vpbank_alternative: ProductOption | null;
+  scenario_applied: { invoice_id: string; delay_days: number } | null;
+  rm_note: string;
+  missing_documents: string[];
+  available_documents: string[];
+  disclaimer: string;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -236,29 +268,72 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sme_id: smeId, created_by: actor }),
     }),
-  getSession: (sessionId: string) =>
-    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}`),
-  act: (sessionId: string, action: string, actor: string, reason = "") =>
-    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/${action}`, {
-      method: "POST",
-      body: JSON.stringify({ actor, reason }),
-    }),
+  listSessions: (smeId: string) =>
+    request<ReviewSession[]>(`/api/v1/review/sessions?sme_id=${encodeURIComponent(smeId)}`),
+  getSession: (sessionId: string, smeId?: string) =>
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}${smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""}`,
+    ),
+  act: (sessionId: string, action: string, actor: string, reason = "", smeId?: string) =>
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}/${action}${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+      {
+        method: "POST",
+        body: JSON.stringify({ actor, reason }),
+      },
+    ),
   editSession: (
     sessionId: string,
     actor: string,
     note: string,
     amountVnd: number | null,
     maSanPham: string | null,
+    smeId?: string,
   ) =>
-    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/edit`, {
-      method: "POST",
-      body: JSON.stringify({
-        actor,
-        note,
-        amount_vnd: amountVnd,
-        ma_san_pham: maSanPham,
-      }),
-    }),
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}/edit${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          actor,
+          note,
+          amount_vnd: amountVnd,
+          ma_san_pham: maSanPham,
+        }),
+      },
+    ),
+  changeScenario: (
+    sessionId: string,
+    actor: string,
+    invoiceId: string | null,
+    delayDays: number | null,
+    reason: string,
+    smeId?: string,
+  ) =>
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}/scenario${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          actor,
+          invoice_id: invoiceId,
+          delay_days: delayDays,
+          reason,
+        }),
+      },
+    ),
+  getCustomerAdvisory: (sessionId: string, smeId?: string) =>
+    request<CustomerAdvisory>(
+      `/api/v1/review/sessions/${sessionId}/customer-advisory${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+    ),
 };
 
 export function fmtVnd(value: number | null | undefined): string {

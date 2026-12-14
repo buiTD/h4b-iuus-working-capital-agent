@@ -32,6 +32,19 @@ class SMENotFoundError(LookupError):
         super().__init__(f"Không tìm thấy hồ sơ doanh nghiệp '{sme_id}' trong bộ dữ liệu.")
 
 
+class CrossCustomerAccessError(PermissionError):
+    """Raised when attempting to access another customer's review session."""
+
+    def __init__(self, session_id: str, expected_sme_id: str, actual_sme_id: str) -> None:
+        self.session_id = session_id
+        self.expected_sme_id = expected_sme_id
+        self.actual_sme_id = actual_sme_id
+        super().__init__(
+            f"Từ chối truy cập chéo khách hàng: phiên '{session_id}' không thuộc hồ sơ "
+            f"'{expected_sme_id}'."
+        )
+
+
 class ConsentRecord(BaseModel):
     """Immutable audit record of customer/RM data-access consent."""
 

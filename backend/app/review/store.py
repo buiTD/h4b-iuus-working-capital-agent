@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.llm.guardrails import contains_banned_phrase
 from app.review.models import AuditEntry, ReviewSessionOut, RevisionOut
+from app.security.consent import CrossCustomerAccessError
+from app.security.pii import redact_text_for_log
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS review_sessions (
@@ -17,6 +20,7 @@ CREATE TABLE IF NOT EXISTS review_sessions (
     sme_id TEXT NOT NULL,
     status TEXT NOT NULL,
     current_revision INTEGER NOT NULL,
+    approved_revision INTEGER,
     published_revision INTEGER,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
@@ -43,7 +47,18 @@ CREATE TABLE IF NOT EXISTS review_audit_log (
 
 _ALLOWED_TRANSITIONS: dict[str, dict[str, set[str]]] = {
     "submit": {"draft": {"in_review"}, "returned": {"in_review"}},
-    "edit": {"draft": {"draft"}, "returned": {"draft"}, "approved": {"draft"}},
+    "edit": {
+        "draft": {"draft"},
+        "returned": {"draft"},
+        "approved": {"draft"},
+        "published": {"draft"},
+    },
+    "scenario_change": {
+        "draft": {"draft"},
+        "returned": {"draft"},
+        "approved": {"draft"},
+        "published": {"draft"},
+    },
     "return": {"in_review": {"returned"}},
     "approve": {"in_review": {"approved"}},
     "publish": {"approved": {"published"}},
@@ -51,11 +66,23 @@ _ALLOWED_TRANSITIONS: dict[str, dict[str, set[str]]] = {
 
 
 class ReviewWorkflowError(ValueError):
-    """Raised when a review action violates the state machine."""
+    """Raised when a review action violates the state machine or content guardrails."""
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _validate_and_scrub_text(text: str, field_label: str) -> str:
+    """Reject approval-implying phrases and mask any accidental PII."""
+    cleaned = text.strip()
+    banned = contains_banned_phrase(cleaned)
+    if banned:
+        raise ReviewWorkflowError(
+            f"{field_label} chứa ngôn từ ngụ ý phê duyệt khoản vay bị cấm ('{banned}'). "
+            "Vui lòng diễn giải trung lập theo kết quả tư vấn."
+        )
+    return redact_text_for_log(cleaned)
 
 
 class ReviewStore:
@@ -66,6 +93,12 @@ class ReviewStore:
         conn = self._connect()
         try:
             conn.executescript(SCHEMA_SQL)
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(review_sessions)").fetchall()
+            }
+            if "approved_revision" not in cols:
+                conn.execute("ALTER TABLE review_sessions ADD COLUMN approved_revision INTEGER")
             conn.commit()
         finally:
             conn.close()
@@ -76,17 +109,26 @@ class ReviewStore:
         return conn
 
     def create_session(
-        self, sme_id: str, created_by: str, analysis_payload: dict[str, Any]
+        self,
+        sme_id: str,
+        created_by: str,
+        analysis_payload: dict[str, Any],
+        scenario: dict[str, Any] | None = None,
     ) -> ReviewSessionOut:
         """Create a session in draft with revision 1 holding the analysis snapshot."""
+        normalized_sme = sme_id.strip()
         session_id = f"RS-{uuid.uuid4().hex[:10]}"
         revision_id = f"RV-{uuid.uuid4().hex[:10]}"
         now = _now()
+        payload = {"analysis": analysis_payload, "overrides": {}, "scenario": scenario}
         conn = self._connect()
         try:
             conn.execute(
-                "INSERT INTO review_sessions VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (session_id, sme_id, "draft", 1, None, created_by, now),
+                "INSERT INTO review_sessions "
+                "(session_id, sme_id, status, current_revision, approved_revision, "
+                "published_revision, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, normalized_sme, "draft", 1, None, None, created_by.strip(), now),
             )
             conn.execute(
                 "INSERT INTO review_revisions VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -94,19 +136,33 @@ class ReviewStore:
                     revision_id,
                     session_id,
                     1,
-                    json.dumps({"analysis": analysis_payload, "overrides": {}}, ensure_ascii=False),
+                    json.dumps(payload, ensure_ascii=False),
                     "",
-                    created_by,
+                    created_by.strip(),
                     now,
                 ),
             )
-            self._log(conn, session_id, 1, created_by, "create", "")
+            self._log(conn, session_id, 1, created_by.strip(), "create", "")
             conn.commit()
         finally:
             conn.close()
         return self.get_session(session_id)
 
-    def get_session(self, session_id: str) -> ReviewSessionOut:
+    def list_sessions_for_sme(self, sme_id: str) -> list[ReviewSessionOut]:
+        """List all review sessions belonging strictly to sme_id."""
+        normalized_sme = sme_id.strip()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT session_id FROM review_sessions WHERE sme_id = ? "
+                "ORDER BY created_at DESC, session_id DESC",
+                (normalized_sme,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [self.get_session(str(r["session_id"])) for r in rows]
+
+    def get_session(self, session_id: str, expected_sme_id: str | None = None) -> ReviewSessionOut:
         """Load a session with all revisions and its audit trail."""
         conn = self._connect()
         try:
@@ -115,6 +171,11 @@ class ReviewStore:
             ).fetchone()
             if row is None:
                 raise ReviewWorkflowError(f"Không tìm thấy phiên review '{session_id}'")
+
+            actual_sme = str(row["sme_id"])
+            if expected_sme_id is not None and actual_sme != expected_sme_id.strip():
+                raise CrossCustomerAccessError(session_id, expected_sme_id.strip(), actual_sme)
+
             revisions = [
                 RevisionOut(
                     revision_id=str(r["revision_id"]),
@@ -149,9 +210,12 @@ class ReviewStore:
             payload = json.loads(str(current["payload"])) if current else {}
             return ReviewSessionOut(
                 session_id=session_id,
-                sme_id=str(row["sme_id"]),
+                sme_id=actual_sme,
                 status=str(row["status"]),  # type: ignore[arg-type]
                 current_revision=int(row["current_revision"]),
+                approved_revision=(
+                    int(row["approved_revision"]) if row["approved_revision"] is not None else None
+                ),
                 published_revision=(
                     int(row["published_revision"])
                     if row["published_revision"] is not None
@@ -174,25 +238,55 @@ class ReviewStore:
         reason: str = "",
         overrides: dict[str, Any] | None = None,
         note: str = "",
+        *,
+        expected_sme_id: str | None = None,
+        analysis_payload: dict[str, Any] | None = None,
+        scenario: dict[str, Any] | None = None,
     ) -> ReviewSessionOut:
         """Apply a state-machine action with mandatory audit logging."""
-        session = self.get_session(session_id)
+        session = self.get_session(session_id, expected_sme_id=expected_sme_id)
         allowed = _ALLOWED_TRANSITIONS.get(action, {})
         if session.status not in allowed:
             raise ReviewWorkflowError(
                 f"Không thể '{action}' khi phiên đang ở trạng thái '{session.status}'"
             )
-        if action == "return" and not reason.strip():
+
+        clean_actor = actor.strip()
+        clean_reason = _validate_and_scrub_text(reason, "Lý do")
+        clean_note = _validate_and_scrub_text(note, "Ghi chú RM")
+
+        if action == "return" and not clean_reason:
             raise ReviewWorkflowError("Hành động 'return' bắt buộc ghi rõ lý do")
+        if action == "publish" and session.approved_revision != session.current_revision:
+            raise ReviewWorkflowError("Chỉ được xuất bản revision đã được RM duyệt (approved).")
 
         new_status = sorted(allowed[session.status])[0]
         conn = self._connect()
         try:
             revision_no = session.current_revision
-            if action == "edit":
+            approved_revision = session.approved_revision
+            published_revision = session.published_revision
+            audit_reason = clean_reason
+
+            if action == "approve":
+                approved_revision = revision_no
+            elif action == "publish":
+                published_revision = revision_no
+            elif action in {"edit", "scenario_change"}:
                 revision_no = session.current_revision + 1
+                approved_revision = None
                 base_payload: dict[str, Any] = dict(session.current_payload)
-                base_payload["overrides"] = overrides or {}
+                if action == "edit":
+                    base_payload["overrides"] = overrides or {}
+                    rev_note = clean_note
+                    audit_reason = clean_reason or clean_note
+                else:
+                    if analysis_payload is not None:
+                        base_payload["analysis"] = analysis_payload
+                    base_payload["scenario"] = scenario
+                    base_payload["overrides"] = {}
+                    rev_note = clean_reason or clean_note
+
                 conn.execute(
                     "INSERT INTO review_revisions VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
@@ -200,26 +294,69 @@ class ReviewStore:
                         session_id,
                         revision_no,
                         json.dumps(base_payload, ensure_ascii=False),
-                        note,
-                        actor,
+                        rev_note,
+                        clean_actor,
                         _now(),
                     ),
                 )
+
             conn.execute(
                 "UPDATE review_sessions SET status = ?, current_revision = ?, "
-                "published_revision = ? WHERE session_id = ?",
+                "approved_revision = ?, published_revision = ? WHERE session_id = ?",
                 (
                     new_status,
                     revision_no,
-                    revision_no if action == "publish" else session.published_revision,
+                    approved_revision,
+                    published_revision,
                     session_id,
                 ),
             )
-            self._log(conn, session_id, revision_no, actor, action, reason)
+            self._log(conn, session_id, revision_no, clean_actor, action, audit_reason)
             conn.commit()
         finally:
             conn.close()
         return self.get_session(session_id)
+
+    def get_approved_revision_for_export(
+        self, session_id: str, expected_sme_id: str | None = None
+    ) -> tuple[ReviewSessionOut, str, int, str, dict[str, Any]]:
+        """Return the approved/published revision strictly; block unapproved revisions."""
+        session = self.get_session(session_id, expected_sme_id=expected_sme_id)
+        if session.status not in {"approved", "published"}:
+            raise ReviewWorkflowError(
+                f"Chỉ được xuất bản tư vấn khi phiên ở trạng thái 'approved' hoặc 'published' "
+                f"(hiện tại: '{session.status}')."
+            )
+        if (
+            session.approved_revision is None
+            or session.approved_revision != session.current_revision
+        ):
+            raise ReviewWorkflowError(
+                "Revision hiện tại chưa được RM phê duyệt sau khi chỉnh sửa/đổi kịch bản."
+            )
+
+        conn = self._connect()
+        try:
+            rev_row = conn.execute(
+                "SELECT revision_id, revision_no, note, payload "
+                "FROM review_revisions WHERE session_id = ? AND revision_no = ?",
+                (session_id, session.approved_revision),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        if rev_row is None:
+            raise ReviewWorkflowError(
+                f"Không tìm thấy dữ liệu revision {session.approved_revision} "
+                f"của phiên '{session_id}'."
+            )
+        return (
+            session,
+            str(rev_row["revision_id"]),
+            int(rev_row["revision_no"]),
+            str(rev_row["note"]),
+            json.loads(str(rev_row["payload"])),
+        )
 
     @staticmethod
     def _log(
