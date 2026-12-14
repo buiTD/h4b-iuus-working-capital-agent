@@ -174,3 +174,17 @@ class CaseEligibilitySummary(BaseModel):
     vpbank_eligible_products: list[str] = Field(default_factory=list)
     closest_vpbank_blocker: ProductEligibilityResult | None = None
     provenance: Provenance
+
+
+class CreditFileChecklist(BaseModel):
+    """Missing/available credit documents for one product option (BR-11)."""
+
+    is_mock: bool = True
+    as_of_date: str = AS_OF_DATE
+    disclaimer: str = NON_APPROVAL_DISCLAIMER
+    sme_id: str
+    ma_san_pham: str
+    ten_san_pham: str
+    missing_documents: list[str] = Field(default_factory=list)
+    available_documents: list[str] = Field(default_factory=list)
+    provenance: Provenance

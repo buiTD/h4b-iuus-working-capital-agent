@@ -1,0 +1,135 @@
+"""Tests for stress-test orchestration and automatic adjustment suggestions (Khoi 2)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from tests.test_cashflow import _seed_full_26_weeks
+
+from app.cashflow.models import ProductOptionEvaluation, RepaymentSource
+from app.stress.orchestrator import StressTestOrchestrator
+
+
+def _grant_all(client: TestClient, sme_id: str) -> None:
+    client.post(
+        "/api/v1/consent",
+        json={"sme_id": sme_id, "scopes": ["core_banking", "cic", "e_invoice"]},
+    )
+
+
+def test_stress_orchestrator_keeps_safe_recommendation(synthetic_db_path: Path) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+    orch = StressTestOrchestrator(synthetic_db_path)
+    result = orch.run("SME_TRADING", "AR-T-1", 14)
+
+    assert result.scenario.invoice_id == "AR-T-1"
+    assert result.scenario.revised_date == "2027-01-05"
+    assert result.repayment_broken is False
+    assert result.adjustments[0].action == "giu_nguyen"
+    assert result.stressed_analysis.forecast.weeks[2].inflow_vnd == 300_000_000
+
+
+def test_stress_endpoint_validates_input(client: TestClient, synthetic_db_path: Path) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+
+    assert (
+        client.post(
+            "/api/v1/stress-test/SME_TRADING",
+            json={"invoice_id": "AR-T-1", "delay_days": 14},
+        ).status_code
+        == 403
+    )
+    _grant_all(client, "SME_TRADING")
+
+    ok = client.post(
+        "/api/v1/stress-test/SME_TRADING",
+        json={"invoice_id": "AR-T-1", "delay_days": 14},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["repayment_broken"] is False
+
+    bad_invoice = client.post(
+        "/api/v1/stress-test/SME_TRADING",
+        json={"invoice_id": "AR-T-999", "delay_days": 14},
+    )
+    assert bad_invoice.status_code == 422
+
+    bad_days = client.post(
+        "/api/v1/stress-test/SME_TRADING",
+        json={"invoice_id": "AR-T-1", "delay_days": 45},
+    )
+    assert bad_days.status_code == 422
+
+
+def _option(
+    ma: str,
+    *,
+    ready: bool,
+    amount: int = 200_000_000,
+    source_total: int = 900_000_000,
+    fee: int = 1_000_000,
+) -> ProductOptionEvaluation:
+    return ProductOptionEvaluation(
+        ma_san_pham=ma,
+        nha_cung_cap="VPBank",
+        ten_san_pham=ma,
+        nhom="vay_von_luu_dong",
+        co_so_lai_suat="minh_hoa",
+        eligible=True,
+        first_reason="",
+        amount_vnd=amount,
+        estimated_cost_vnd=fee,
+        ready=ready,
+        risk_note="",
+        repayment_sources=(
+            [
+                RepaymentSource(
+                    record_id="AR-X",
+                    kind="accounts_receivable",
+                    expected_date="2027-01-05",
+                    amount_vnd=source_total,
+                )
+            ]
+            if source_total
+            else []
+        ),
+    )
+
+
+def test_broken_repayment_triggers_borrow_less_suggestion(synthetic_db_path: Path) -> None:
+    """When stress breaks the top option, suggest reduced amount or safer product."""
+    _seed_full_26_weeks(synthetic_db_path)
+    orch = StressTestOrchestrator(synthetic_db_path)
+    baseline = orch._engine.analyze("SME_TRADING")
+    stressed = orch._engine.analyze("SME_TRADING", scenario=("AR-T-1", 14))
+
+    # Fabricate the broken state: baseline top ready, stressed same product not ready.
+    baseline.top_option = _option("P-EXIST", ready=True)
+    stressed.ranked_options = [
+        _option("P-EXIST", ready=False, source_total=190_000_000),
+        _option("P-VPB-REV", ready=True, amount=180_000_000),
+    ]
+    stressed.top_option = stressed.ranked_options[1]
+
+    assert orch._is_repayment_broken(baseline, stressed) is True
+    actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, True)]
+    assert "giam_so_tien_vay" in actions
+    assert "rut_ngan_ky_han" in actions
+    assert "yeu_cau_dat_coc" in actions
+
+
+def test_broken_repayment_without_survivor_recommends_no_borrow(
+    synthetic_db_path: Path,
+) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+    orch = StressTestOrchestrator(synthetic_db_path)
+    baseline = orch._engine.analyze("SME_TRADING")
+    stressed = orch._engine.analyze("SME_TRADING", scenario=("AR-T-1", 14))
+
+    baseline.top_option = _option("P-EXIST", ready=True)
+    stressed.ranked_options = [_option("P-EXIST", ready=False, source_total=0, fee=1_000_000)]
+    stressed.top_option = None
+
+    actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, True)]
+    assert "khong_nen_vay" in actions

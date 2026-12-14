@@ -123,6 +123,10 @@ def test_cashflow_endpoints_enforce_consent_and_validate_stress_params(
     assert client.get("/api/v1/cashflow/analyze/SME_TRADING").status_code == 403
     client.post("/api/v1/consent", json={"sme_id": "SME_TRADING", "scopes": ["cic"]})
 
+    # Analyze reads AR/AP data, so e-invoice consent is mandatory as well.
+    assert client.get("/api/v1/cashflow/analyze/SME_TRADING").status_code == 403
+    client.post("/api/v1/consent", json={"sme_id": "SME_TRADING", "scopes": ["e_invoice"]})
+
     r_analyze = client.get("/api/v1/cashflow/analyze/SME_TRADING")
     assert r_analyze.status_code == 200
     assert r_analyze.json()["decision"] == "conditional_financing"

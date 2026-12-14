@@ -31,6 +31,11 @@ from app.rules.models import CaseProfile, FinancingProduct
 MILLION = Decimal(1_000_000)
 MIN_BUFFER_VND = Decimal(30_000_000)
 MIN_LOAN_AMOUNT_VND = 50_000_000
+# Dataset conditions from recommendation-logic.md (outside Appendix A / practice set):
+# (D11) sized amount >= 50M VND; (D12) days_used <= 1.5x tenor, -25 score if > 1.25x.
+TENOR_PENALTY_THRESHOLD = Decimal("1.25")
+TENOR_EXCLUSION_THRESHOLD = Decimal("1.5")
+TENOR_SCORE_PENALTY = 25
 
 
 def _rounded(value: Decimal, unit: Decimal, method: Any = ROUND_HALF_UP) -> int:
@@ -45,7 +50,10 @@ class CashflowAnalysisEngine:
         self._rules = AppendixARuleEngine(self._db_path)
 
     def forecast(
-        self, sme_id: str, weekly_override: list[dict[str, Any]] | None = None
+        self,
+        sme_id: str,
+        weekly_override: list[dict[str, Any]] | None = None,
+        opening_override: int | None = None,
     ) -> CashflowForecast:
         """Compute 26-week Reference Cash Position B(k) and funding needs (T-01, T-09)."""
         case = self._rules.load_case(sme_id)
@@ -60,7 +68,11 @@ class CashflowAnalysisEngine:
                 if weekly_override is not None
                 else self._load_weekly(conn, case.sme_id)
             )
-        opening = parse_int(case_row["tien_kha_dung_vnd"] if case_row else 0)
+        opening = (
+            opening_override
+            if opening_override is not None
+            else parse_int(case_row["tien_kha_dung_vnd"] if case_row else 0)
+        )
         monthly_opex = parse_int(case_row["chi_phi_van_hanh_thang_vnd"] if case_row else 0)
 
         series: list[WeeklyBalance] = []
@@ -196,7 +208,7 @@ class CashflowAnalysisEngine:
         ]
         eligible = sorted((o for o in evaluations if o.eligible), key=_option_rank)
         ineligible = [o for o in evaluations if not o.eligible]
-        top = eligible[0] if eligible and flow.first_negative_week else None
+        top = eligible[0] if eligible and flow.funding_need_26w_vnd > 0 else None
 
         gross_delta = Decimal(str(case_extra["loi_nhuan_gop_pct"] or "0")) - Decimal(
             str(case_extra["chi_phi_van_hanh_tren_doanh_thu"] or "0")
@@ -209,8 +221,10 @@ class CashflowAnalysisEngine:
         loss_months = sum(1 for r in pnl if Decimal(str(r["ebitda_vnd"] or "0")) < 0)
 
         decision = "defer_and_restructure"
-        if not flow.first_negative_week:
-            decision = "monitor_buffer" if flow.funding_need_26w_vnd else "no_action"
+        if flow.funding_need_26w_vnd <= 0:
+            decision = "no_action"
+        elif not flow.first_negative_week:
+            decision = "monitor_buffer"
         elif gross_delta < Decimal("-0.005") and flow.funding_need_26w_vnd > opex:
             decision = "do_not_borrow_structural"
         elif top and top.ready:
@@ -220,6 +234,7 @@ class CashflowAnalysisEngine:
         alternative: ProductOptionEvaluation | None = None
         if case.pham_vi_tu_van == "thi_truong" and top and top.nha_cung_cap != "VPBank" and vpb:
             alternative = sorted(vpb, key=lambda o: (not o.eligible, _option_rank(o)))[0]
+            alternative.reason_gap = _vpbank_gap_reason(alternative, top)
 
         return CaseCashflowAnalysis(
             sme_id=case.sme_id,
@@ -266,11 +281,12 @@ class CashflowAnalysisEngine:
             tenor_days=tenor,
             risk_note="Sản phẩm vướng điều kiện Appendix A" if not rule.eligible else "",
         )
-        if not rule.eligible or not flow.first_negative_week:
+        if not rule.eligible or flow.funding_need_26w_vnd <= 0:
             return row
 
         opening_day = date.fromisoformat(str(case_extra["ngay_danh_gia"] or "2026-12-03"))
-        first_week = flow.weeks[flow.first_negative_week - 1]
+        target_week = flow.first_negative_week or flow.lowest_week
+        first_week = flow.weeks[target_week - 1]
         deadline = date.fromisoformat(first_week.end)
         critical_raw = str(case_extra["ngay_chi_trong_yeu"] or "").strip()
         if critical_raw:
@@ -289,6 +305,15 @@ class CashflowAnalysisEngine:
             cap = min(cap, VPB_REV_UNSECURED_CAP_VND)
 
         amount = min(flow.funding_need_26w_vnd, cap)
+        if amount < MIN_LOAN_AMOUNT_VND:
+            row.eligible = False
+            row.first_rule_id = "D11"
+            row.first_reason = (
+                f"Số tiền định lượng {amount:,} VND dưới mức tối thiểu 50.000.000 VND"
+            )
+            row.risk_note = "Nhu cầu quá nhỏ so với sàn khoản vay; ưu tiên phương án phi tín dụng"
+            return row
+
         sources: list[RepaymentSource] = []
         source_total = 0
         payoff: date | None = None
@@ -309,6 +334,15 @@ class CashflowAnalysisEngine:
             if source_total >= amount + fee and post_pay and min(post_pay) >= fee:
                 payoff, cost, annual, days_used = due, fee, rate, days
                 break
+
+        if days_used is not None and days_used > TENOR_EXCLUSION_THRESHOLD * tenor:
+            row.eligible = False
+            row.first_rule_id = "D12"
+            row.first_reason = (
+                f"Số ngày dùng vốn {days_used} vượt 1,5 lần kỳ hạn tối đa {tenor} ngày"
+            )
+            row.risk_note = "Kỳ hạn sản phẩm không phù hợp với chu kỳ thu tiền"
+            return row
 
         timely = earliest <= deadline
         residual = max(0, flow.factual_deficit_vnd - amount)
@@ -342,6 +376,20 @@ class CashflowAnalysisEngine:
         row.risk_note = risk
         if est_annual is not None and row.annual_rate is None:
             row.annual_rate = float(est_annual)
+        row.score = _score_option(
+            amount=amount,
+            funding_need=flow.funding_need_26w_vnd,
+            cost_vnd=cost if cost is not None else est_cost,
+            disbursement_days=delay,
+            days_remaining=(
+                min((deadline - opening_day).days, 4)
+                if flow.first_negative_week == 1
+                else (deadline - opening_day).days
+            ),
+            self_rotate_days=parse_int(case_extra["so_ngay_co_the_tu_xoay"]),
+            days_used=days_used,
+            tenor_days=tenor,
+        )
         return row
 
     @staticmethod
@@ -495,6 +543,62 @@ def _price_loan(
     fee_pct = Decimal(str(pricing["phi_khoan_vay_pct"] or "0"))
     fee = _rounded(Decimal(amount) * (annual * Decimal(days) / Decimal(365) + fee_pct), Decimal(1))
     return annual, fee
+
+
+def _vpbank_gap_reason(alternative: ProductOptionEvaluation, top: ProductOptionEvaluation) -> str:
+    """Explain why the closest VPBank option trails the top pick, or what blocks it (6.3)."""
+    if not alternative.eligible:
+        return (
+            f"Phương án VPBank gần nhất ({alternative.ma_san_pham}) đang bị chặn bởi "
+            f"điều kiện {alternative.first_rule_id}: {alternative.first_reason}"
+        )
+    parts: list[str] = []
+    cost_delta = (alternative.estimated_cost_vnd or 0) - (top.estimated_cost_vnd or 0)
+    if cost_delta > 0:
+        parts.append(f"chi phí ước tính cao hơn {cost_delta:,} VND")
+    elif cost_delta < 0:
+        parts.append(f"chi phí ước tính thấp hơn {-cost_delta:,} VND")
+    if alternative.score < top.score:
+        parts.append(f"điểm xếp hạng thấp hơn ({alternative.score} so với {top.score})")
+    if not alternative.timely and top.timely:
+        parts.append("giải ngân chậm hơn ngày chi bắt buộc")
+    if not alternative.ready and top.ready:
+        parts.append("chưa đủ nguồn trả nợ an toàn như phương án dẫn đầu")
+    if not parts:
+        parts.append("tương đương phương án dẫn đầu; có thể ưu tiên để giữ quan hệ VPBank")
+    return "Phương án VPBank gần nhất kém phương án dẫn đầu ở: " + "; ".join(parts)
+
+
+def _score_option(
+    *,
+    amount: int,
+    funding_need: int,
+    cost_vnd: int | None,
+    disbursement_days: int,
+    days_remaining: int,
+    self_rotate_days: int,
+    days_used: int | None,
+    tenor_days: int,
+) -> int:
+    """Score 0-100 per recommendation-logic.md: coverage, cost, timeliness, tenor weights."""
+    if amount <= 0 or funding_need <= 0:
+        return 0
+    urgent = days_remaining <= 4 and self_rotate_days == 0
+    w_cov, w_cost, w_time, w_tenor = (
+        (0.30, 0.16, 0.40, 0.14) if urgent else (0.34, 0.36, 0.16, 0.14)
+    )
+    coverage = min(1.0, amount / funding_need)
+    cost_ratio = (cost_vnd or 0) / amount
+    cost_score = min(1.0, max(0.0, (0.10 - cost_ratio) / 0.10))
+    timeliness = 1.0 if disbursement_days <= days_remaining + self_rotate_days else 0.15
+    used = days_used if days_used is not None else min(90, tenor_days)
+    tenor_score = min(1.0, used / tenor_days) if tenor_days > 0 else 0.0
+    score = 100.0 * (
+        w_cov * coverage + w_cost * cost_score + w_time * timeliness + w_tenor * tenor_score
+    )
+    if tenor_days > 0 and used > TENOR_PENALTY_THRESHOLD * tenor_days:
+        score -= TENOR_SCORE_PENALTY
+    return max(0, round(score))
 
 
 def _option_rank(option: ProductOptionEvaluation) -> tuple[Any, ...]:

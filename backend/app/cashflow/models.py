@@ -72,6 +72,8 @@ class ProductOptionEvaluation(BaseModel):
     payoff_date: str | None = None
     repayment_sources: list[RepaymentSource] = Field(default_factory=list)
     ready: bool = False
+    score: int = 0
+    reason_gap: str = ""
     risk_note: str
 
 
