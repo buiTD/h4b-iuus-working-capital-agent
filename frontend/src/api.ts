@@ -1,0 +1,270 @@
+export const DISCLAIMER =
+  "Dữ liệu mô phỏng phục vụ phân tích và tư vấn vốn lưu động; không phải kết quả thẩm định hay cam kết phê duyệt tín dụng.";
+
+export interface WeeklyBalance {
+  week: number;
+  start: string;
+  end: string;
+  inflow_vnd: number;
+  outflow_vnd: number;
+  balance_vnd: number;
+}
+
+export interface CashflowForecast {
+  sme_id: string;
+  opening_balance_vnd: number;
+  weeks: WeeklyBalance[];
+  lowest_balance_vnd: number;
+  lowest_week: number;
+  first_negative_week: number | null;
+  negative_week_gaps: number[][];
+  safety_buffer_vnd: number;
+  factual_deficit_vnd: number;
+  funding_need_13w_vnd: number;
+  funding_need_26w_vnd: number;
+}
+
+export interface RepaymentSource {
+  record_id: string;
+  kind: string;
+  expected_date: string;
+  amount_vnd: number;
+}
+
+export interface ProductOption {
+  ma_san_pham: string;
+  nha_cung_cap: string;
+  ten_san_pham: string;
+  nhom: string;
+  eligible: boolean;
+  first_rule_id: string | null;
+  first_reason: string;
+  amount_vnd: number;
+  residual_deficit_vnd: number;
+  coverage_ratio: number;
+  earliest_disbursement_date: string | null;
+  draw_date: string | null;
+  deadline_date: string | null;
+  timely: boolean;
+  tenor_days: number;
+  days_used: number | null;
+  annual_rate: number | null;
+  estimated_cost_vnd: number | null;
+  payoff_date: string | null;
+  repayment_sources: RepaymentSource[];
+  ready: boolean;
+  score: number;
+  reason_gap: string;
+  risk_note: string;
+}
+
+export interface Analysis {
+  sme_id: string;
+  loai_hinh: string;
+  pham_vi_tu_van: string;
+  decision: string;
+  total_ar_vnd: number;
+  total_ap_vnd: number;
+  forecast: CashflowForecast;
+  gross_margin_delta_pct: number;
+  monthly_operating_shortfall_vnd: number;
+  negative_ebitda_months: number;
+  top_option: ProductOption | null;
+  ranked_options: ProductOption[];
+  ineligible_options: ProductOption[];
+  vpbank_alternative: ProductOption | null;
+  missing_credit_docs: string[];
+  stress_candidates: RepaymentSource[];
+  scenario: {
+    invoice_id: string;
+    delay_days: number;
+    original_date: string;
+    revised_date: string;
+  } | null;
+  disclaimer: string;
+}
+
+export interface Finding {
+  code: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  detail: string;
+  amount_vnd: number;
+}
+
+export interface Lever {
+  lever: "thu_som_cong_no" | "dan_no_ncc" | "von_chu";
+  title: string;
+  description: string;
+  potential_amount_vnd: number;
+  params: {
+    invoice_ids?: string[];
+    discount_pct?: number;
+    bill_ids?: string[];
+    extra_days?: number;
+    amount_vnd?: number;
+  };
+}
+
+export interface DiagnosisReport {
+  sme_id: string;
+  funding_need_13w_vnd: number;
+  funding_need_26w_vnd: number;
+  first_negative_week: number | null;
+  safety_buffer_vnd: number;
+  findings: Finding[];
+  levers: Lever[];
+}
+
+export interface OptimizeResponse {
+  funding_need_before_26w_vnd: number;
+  funding_need_after_26w_vnd: number;
+  reduction_vnd: number;
+  applied_levers: string[];
+  forecast_after: CashflowForecast;
+}
+
+export interface Adjustment {
+  action: string;
+  detail: string;
+  suggested_amount_vnd: number | null;
+  suggested_product: string | null;
+}
+
+export interface StressResult {
+  scenario: {
+    invoice_id: string;
+    delay_days: number;
+    original_date: string;
+    revised_date: string;
+    base_lowest_balance_vnd: number;
+    base_funding_need_vnd: number;
+  };
+  baseline_decision: string;
+  stressed_decision: string;
+  repayment_broken: boolean;
+  adjustments: Adjustment[];
+  stressed_analysis: Analysis;
+}
+
+export interface ChatResponse {
+  action: string;
+  reply: string;
+  llm_used: boolean;
+}
+
+export interface CreditFile {
+  ma_san_pham: string;
+  ten_san_pham: string;
+  missing_documents: string[];
+  available_documents: string[];
+}
+
+export interface AuditEntry {
+  actor: string;
+  action: string;
+  reason: string;
+  revision_no: number;
+  created_at: string;
+}
+
+export interface ReviewSession {
+  session_id: string;
+  sme_id: string;
+  status: "draft" | "in_review" | "returned" | "approved" | "published";
+  current_revision: number;
+  published_revision: number | null;
+  audit_trail: AuditEntry[];
+  current_payload: {
+    analysis?: { top_option?: ProductOption | null; decision?: string };
+    overrides?: { amount_vnd?: number; ma_san_pham?: string };
+  };
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = body.detail || body.error || detail;
+    } catch {
+      /* keep statusText */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  grantConsent: (smeId: string) =>
+    request("/api/v1/consent", {
+      method: "POST",
+      body: JSON.stringify({
+        sme_id: smeId,
+        scopes: ["cic", "core_banking", "e_invoice"],
+        granted_by: "rm_demo",
+        channel: "rm_ui",
+      }),
+    }),
+  forecast: (smeId: string) =>
+    request<CashflowForecast>(`/api/v1/cashflow/forecast/${smeId}`),
+  analyze: (smeId: string) => request<Analysis>(`/api/v1/cashflow/analyze/${smeId}`),
+  diagnosis: (smeId: string) => request<DiagnosisReport>(`/api/v1/diagnosis/${smeId}`),
+  optimize: (smeId: string, levers: unknown[]) =>
+    request<OptimizeResponse>(`/api/v1/diagnosis/${smeId}/optimize`, {
+      method: "POST",
+      body: JSON.stringify({ levers }),
+    }),
+  stressTest: (smeId: string, invoiceId: string, delayDays: number) =>
+    request<StressResult>(`/api/v1/stress-test/${smeId}`, {
+      method: "POST",
+      body: JSON.stringify({ invoice_id: invoiceId, delay_days: delayDays }),
+    }),
+  chat: (smeId: string, message: string) =>
+    request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  creditFile: (smeId: string, product: string) =>
+    request<CreditFile>(`/api/v1/credit-file/${smeId}/${product}`),
+  createSession: (smeId: string, actor: string) =>
+    request<ReviewSession>("/api/v1/review/sessions", {
+      method: "POST",
+      body: JSON.stringify({ sme_id: smeId, created_by: actor }),
+    }),
+  getSession: (sessionId: string) =>
+    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}`),
+  act: (sessionId: string, action: string, actor: string, reason = "") =>
+    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ actor, reason }),
+    }),
+  editSession: (
+    sessionId: string,
+    actor: string,
+    note: string,
+    amountVnd: number | null,
+    maSanPham: string | null,
+  ) =>
+    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/edit`, {
+      method: "POST",
+      body: JSON.stringify({
+        actor,
+        note,
+        amount_vnd: amountVnd,
+        ma_san_pham: maSanPham,
+      }),
+    }),
+};
+
+export function fmtVnd(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)} tỷ`;
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} tr`;
+  return `${value.toLocaleString("vi-VN")} đ`;
+}

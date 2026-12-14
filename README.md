@@ -17,12 +17,18 @@ h4b-wc-agent/
 │   └── app/
 │       ├── config.py               # Đọc cấu hình & H4B_DATA_DB
 │       ├── db.py                   # Kết nối SQLite read-only (?mode=ro) & safe parsers
-│       ├── main.py                 # FastAPI app (/health, /api/v1/consent, /api/v1/mocks/*, /api/v1/eligibility/*)
+│       ├── main.py                 # FastAPI app (mocks, eligibility, cashflow, diagnosis, stress, advisory, review)
 │       ├── mocks/                  # Dịch vụ giả lập ngoài (CIC, Core Banking, e-Invoice)
-│       ├── rules/                  # Máy luật 10 điều kiện ràng buộc Appendix A (A1–A10)
+│       ├── rules/                  # Máy luật 10 điều kiện Appendix A (A1–A10) + checklist hồ sơ
+│       ├── cashflow/               # Engine dự báo 26 tuần, định cỡ/xếp hạng phương án, điều kiện D11/D12, scoring
+│       ├── diagnosis/              # Khối 1: chẩn đoán nguyên nhân + tối ưu phi tín dụng
+│       ├── stress/                 # Khối 2: điều phối stress-test nguồn trả nợ + tự điều chỉnh khuyến nghị
+│       ├── llm/                    # LLM client (OpenAI-compatible), prompts, guardrails, fallback deterministic
+│       ├── review/                 # Khối 3: RM Review/Approve workflow + audit trail (SQLite riêng)
 │       └── security/               # PII masking & quản lý Consent theo từng sme_id
-├── docs/                           # Tài liệu kỹ thuật (D7 API Spec, D8 Prompt Engineering Doc)
-├── frontend/                       # Không gian UI (Designer / DEV1)
+├── docs/                           # api-specification.md (D7), prompt-engineering.md (D8)
+├── frontend/                       # React + Vite + TS: 6 màn hình RM (dashboard → review)
+├── scripts/                        # e2e_demo.py: kiểm chứng 4 tình huống demo qua API thật
 ├── tests/                          # Unit tests, API integration tests, real-dataset smoke tests
 ├── .env.example                    # Mẫu biến môi trường (copy thành .env, không commit .env)
 ├── .editorconfig
@@ -76,7 +82,7 @@ cp .env.example .env
 
 ---
 
-## 3. Chạy API Server & Kiểm thử các Mock Endpoints
+## 3. Chạy API Server, Frontend & Kiểm thử các Mock Endpoints
 
 Khởi động FastAPI server ở cổng `8000`:
 
@@ -85,6 +91,17 @@ uvicorn app.main:app --app-dir backend --reload
 ```
 
 Truy cập Swagger UI tại: `http://127.0.0.1:8000/docs`
+
+### Frontend (6 màn hình RM)
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:5173 (proxy /api -> 127.0.0.1:8000)
+npm run build      # build production (CI chạy lệnh này)
+```
+
+Luồng UI: (1) Dashboard ghi consent → (2) Dự báo 26 tuần → (3) Chẩn đoán & chọn đòn bẩy phi tín dụng → (4) So sánh phương án + VPBank alternative + checklist hồ sơ → (5) Stress-test bằng chat tự nhiên hoặc chọn thủ công → (6) RM Review/Approve/Publish kèm audit trail.
 
 ### Luồng gọi thử chuẩn (tuân thủ Consent trước khi truy xuất dữ liệu)
 
@@ -154,18 +171,22 @@ pytest -v
 
 ---
 
-## 7. Assumptions, Limitations & Testing 4 Tình huống (Deliverable D10 — đang hoàn thiện ở W1/W2)
+## 7. Assumptions, Limitations & Testing 4 Tình huống
 
-### Assumptions (Giả định hiện tại ở T-02)
+### Assumptions
 * Ngày chốt đánh giá mặc định là `2026-12-03`; tỷ giá USD/VND minh họa cố định `25.400` theo `data/manifest.json`.
-* Trong sandbox, consent được lưu in-memory qua `POST /api/v1/consent`; khi nâng cấp ở W2 có thể lưu bền vào DB ứng dụng riêng (tách biệt hoàn toàn khỏi `H4B_DATA_DB`).
+* Consent trong sandbox lưu in-memory qua `POST /api/v1/consent`.
+* RM review sessions & audit trail lưu trong SQLite ứng dụng riêng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`) — tách biệt hoàn toàn dataset read-only.
+* LLM là tuỳ chọn: để trống `LLM_API_KEY`/`LLM_MODEL` thì hệ thống chạy bằng fallback deterministic (parse từ khóa + narrative từ engine), đảm bảo demo 100% offline (rủi ro R2).
 
-### Limitations (Giới hạn hiện tại ở T-03)
-* Scope tới T-03 đã hoàn thiện khung repo, CI, `H4B_DATA_DB`, Consent/PII masking, 3 mock APIs (`CIC`, `Core Banking`, `e-Invoice`) và **Máy luật 10 điều kiện Appendix A** (`A1`–`A10`, lưu `first_rule_id`, `first_reason`, `all_violations`).
-* Engine dự báo dòng tiền 26 tuần, định cỡ/xếp hạng phương án (`/forecast`, `/evaluate`), tích hợp LLM và màn hình UI đang được phát triển ở các task tiếp theo trong W1–W2.
+### Limitations
+* Chấm điểm phương án (`score` 0–100) theo trọng số của `recommendation-logic.md`; thành phần "điểm kỳ hạn" được định nghĩa là mức sử dụng kỳ hạn `min(1, days_used/tenor)` vì tài liệu tham chiếu không quy định công thức con.
+* Thứ tự xếp hạng phương án vẫn theo tiêu chí deterministic (ready → timely → residual → chi phí → tốc độ); `score` hiển thị tham khảo cho RM.
+* LLM hiện chỉ điều phối 3 hành động (`stress_test`, `explain`, `optimize`); Buyer Payment Reliability nằm ở Roadmap sau MVP.
 
-### Testing 4 Tình huống Demo (Scaffold cho W2)
-* [ ] **Tình huống 1 — `SME0009` (Market):** Thiếu vốn do nhập tồn kho; so sánh ≥2 phương án + VPBank alternative *(mới pass smoke test mock data ở T-02)*.
-* [ ] **Tình huống 2 — `SME1091` (VPBank scope):** Công nợ phải thu lớn; chỉ so sánh sản phẩm VPBank + phương án phi tín dụng *(mới pass smoke test mock data ở T-02)*.
-* [ ] **Tình huống 3 — `SME0007` (Market):** Biên gộp mỏng hơn chi phí vận hành → khuyến nghị **không vay** + giải pháp thay thế *(mới pass smoke test mock data ở T-02)*.
-* [ ] **Tình huống 4 — Case tự chọn:** Hộ kinh doanh / dữ liệu xung đột *(mới pass smoke test `SME1301` mock data ở T-02)*.
+### Testing 4 Tình huống Demo (đã chạy end-to-end trên dataset thật + UI)
+* [x] **Tình huống 1 — `SME0009` (thi_truong):** nhu cầu 5,31 tỷ; 5 phương án eligible; top `P-MB-WC` (5,31 tỷ, điểm 77); VPBank alternative `P-VPB-REV` kèm reason_gap (chi phí cao hơn ~26,8 triệu, điểm 76); stress-test hóa đơn đầu `AR-SME0009-0057` chậm 14 ngày → nguồn trả nợ an toàn.
+* [x] **Tình huống 2 — `SME1091` (chi_vpbank):** chỉ xét sản phẩm VPBank; top `P-VPB-FACT` (4,035 tỷ, điểm 81); chẩn đoán phát hiện khách chậm trả; 4 phương án nội bộ VPBank.
+* [x] **Tình huống 3 — `SME0007` (thi_truong):** phát hiện lỗ vận hành cơ cấu (`lo_van_hanh_co_cau`) → quyết định `do_not_borrow_structural` dù có 6 phương án đủ điều kiện hồ sơ — Responsible financing.
+* [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, chi_vpbank):** chỉ có `P-VPB-HKD` đủ điều kiện đối tượng hộ kinh doanh; top `P-VPB-HKD` (1,533 tỷ, điểm 75).
+* [x] Cả 4 tình huống chạy đủ flow: consent → diagnosis → analyze → stress-test → advisory chat → review (submit → approve → publish) — script `scripts/e2e_demo.py`, kết quả `FAILURES: none`.
