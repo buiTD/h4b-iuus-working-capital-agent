@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.cashflow.models import CashflowForecast
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
+from app.diagnosis.pain_codes import PainCodeResult, PayrollUrgency
 from app.mocks.models import Provenance
 
 
@@ -45,6 +46,9 @@ class DiagnosisReport(BaseModel):
     safety_buffer_vnd: int
     findings: list[DiagnosisFinding] = Field(default_factory=list)
     levers: list[NonCreditLever] = Field(default_factory=list)
+    pain_codes: list[PainCodeResult] = Field(default_factory=list)
+    payroll_urgency: PayrollUrgency | None = None
+    anchor_buyers: int = 0
     provenance: Provenance
 
 

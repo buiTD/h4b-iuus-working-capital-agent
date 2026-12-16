@@ -8,9 +8,11 @@ from app.cashflow.engine import CashflowAnalysisEngine
 from app.cashflow.models import CaseCashflowAnalysis, ProductOptionEvaluation
 from app.diagnosis.root_cause import DiagnosisEngine
 from app.stress.models import (
+    DEFAULT_DELAY_PRESETS,
     AdjustmentSuggestion,
     AffectedRepaymentSource,
     StressComparison,
+    StressPresetResponse,
     StressTestResponse,
 )
 
@@ -52,11 +54,31 @@ class StressTestOrchestrator:
             stressed_top=stressed.top_option,
             repayment_broken=broken,
             risk_increased=risk_increased,
+            mapping_status=(
+                "horizon_exceeded" if stressed.scenario.horizon_exceeded else "verified"
+            ),
             comparison=comparison,
             affected_repayment_sources=affected_sources,
             non_credit_alternatives=non_credit_alternatives,
             adjustments=adjustments,
             stressed_analysis=stressed,
+        )
+
+    def run_presets(self, sme_id: str, invoice_id: str | None = None) -> StressPresetResponse:
+        """Section 8.4: run the default +7/+14/+28-day presets on one invoice."""
+        normalized = sme_id.strip()
+        selected = invoice_id.strip() if invoice_id else None
+        if selected is None:
+            candidates = self._engine.analyze(normalized).stress_candidates
+            if not candidates:
+                raise ValueError("Hồ sơ không có khoản phải thu nào đủ điều kiện stress-test")
+            selected = candidates[0].record_id
+        results = [self.run(normalized, selected, days) for days in DEFAULT_DELAY_PRESETS]
+        return StressPresetResponse(
+            sme_id=normalized,
+            invoice_id=selected,
+            presets=list(DEFAULT_DELAY_PRESETS),
+            results=results,
         )
 
     @staticmethod

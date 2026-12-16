@@ -10,6 +10,8 @@ from app.cashflow.models import CaseCashflowAnalysis, ProductOptionEvaluation, S
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import NonCreditLever
 
+DEFAULT_DELAY_PRESETS: tuple[int, ...] = (7, 14, 28)
+
 
 class StressTestRequest(BaseModel):
     """Manual stress scenario: one invoice delayed by 1-28 days."""
@@ -84,8 +86,21 @@ class StressTestResponse(BaseModel):
     stressed_top: ProductOptionEvaluation | None
     repayment_broken: bool
     risk_increased: bool = False
+    mapping_status: Literal["verified", "horizon_exceeded"] = "verified"
     comparison: StressComparison | None = None
     affected_repayment_sources: list[AffectedRepaymentSource] = Field(default_factory=list)
     non_credit_alternatives: list[NonCreditLever] = Field(default_factory=list)
     adjustments: list[AdjustmentSuggestion] = Field(default_factory=list)
     stressed_analysis: CaseCashflowAnalysis
+
+
+class StressPresetResponse(BaseModel):
+    """Section 8.4: default +7/+14/+28-day delay runs on the largest candidate."""
+
+    is_mock: bool = True
+    as_of_date: str = AS_OF_DATE
+    disclaimer: str = NON_APPROVAL_DISCLAIMER
+    sme_id: str
+    invoice_id: str
+    presets: list[int] = Field(default_factory=lambda: list(DEFAULT_DELAY_PRESETS))
+    results: list[StressTestResponse] = Field(default_factory=list)

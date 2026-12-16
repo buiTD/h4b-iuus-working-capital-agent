@@ -10,6 +10,48 @@ export interface WeeklyBalance {
   balance_vnd: number;
 }
 
+export interface DecisionBranch {
+  branch: "1" | "2" | "3" | "4a" | "4b";
+  name: string;
+  condition: string;
+  action: string;
+  tenor_guidance: string;
+  tenor_band_days: [number, number] | null;
+  monitoring_only: boolean;
+  subgroup: "" | "recover_slowly" | "dip_deeper";
+}
+
+export interface StructuralGate {
+  margin_condition_met: boolean;
+  need_exceeds_opex: boolean;
+  gate_met: boolean;
+  ebitda_negative_months: number;
+  ebitda_corroborates: boolean;
+  conflict: boolean;
+  rm_review_required: boolean;
+  note: string;
+}
+
+export interface ChecklistItem {
+  ma_ho_so: string;
+  ten_ho_so: string;
+  trang_thai: string;
+  source: "bank_retrieved" | "customer_supplied" | "unknown";
+  missing: boolean;
+}
+
+export interface DataControlSummary {
+  usd_accounts_excluded: number;
+  vnd_accounts_reconciled: number;
+  vnd_accounts_unreconciled: string[];
+  rut_von_chu_entries: number;
+  rut_von_chu_total_vnd: number;
+  missing_critical_payment_date: boolean;
+  missing_harvest_date: boolean;
+  overdue_ar_count: number;
+  overdue_ap_count: number;
+}
+
 export interface CashflowForecast {
   sme_id: string;
   opening_balance_vnd: number;
@@ -22,6 +64,9 @@ export interface CashflowForecast {
   factual_deficit_vnd: number;
   funding_need_13w_vnd: number;
   funding_need_26w_vnd: number;
+  buffer_breach_weeks: number[];
+  recovers_above_buffer_after_13w: boolean;
+  decision_branch?: DecisionBranch | null;
 }
 
 export interface RepaymentSource {
@@ -56,6 +101,10 @@ export interface ProductOption {
   score: number;
   reason_gap: string;
   risk_note: string;
+  coverage_band: "shortlist" | "partial" | "insufficient" | "none";
+  beyond_catalogue_tenor: boolean;
+  buffer_breach_after_payoff: boolean;
+  buffer_recovers_by_week26: boolean;
 }
 
 export interface Analysis {
@@ -80,7 +129,12 @@ export interface Analysis {
     delay_days: number;
     original_date: string;
     revised_date: string;
+    horizon_exceeded?: boolean;
   } | null;
+  decision_branch?: DecisionBranch | null;
+  structural_gate?: StructuralGate | null;
+  data_controls?: DataControlSummary | null;
+  checklist?: ChecklistItem[];
   disclaimer: string;
 }
 
@@ -106,6 +160,21 @@ export interface Lever {
   };
 }
 
+export interface PainCode {
+  code: string;
+  name: string;
+  matched: boolean;
+  severity: "info" | "warning" | "critical";
+  detail: string;
+}
+
+export interface PayrollUrgency {
+  payroll_date: string;
+  days_until: number;
+  amount_vnd: number;
+  urgent: boolean;
+}
+
 export interface DiagnosisReport {
   sme_id: string;
   funding_need_13w_vnd: number;
@@ -114,6 +183,9 @@ export interface DiagnosisReport {
   safety_buffer_vnd: number;
   findings: Finding[];
   levers: Lever[];
+  pain_codes: PainCode[];
+  payroll_urgency: PayrollUrgency | null;
+  anchor_buyers: number;
 }
 
 export interface OptimizeResponse {
@@ -172,16 +244,25 @@ export interface StressResult {
     revised_date: string;
     base_lowest_balance_vnd: number;
     base_funding_need_vnd: number;
+    horizon_exceeded?: boolean;
   };
   baseline_decision: string;
   stressed_decision: string;
   repayment_broken: boolean;
   risk_increased: boolean;
+  mapping_status?: "verified" | "horizon_exceeded";
   comparison: StressComparison | null;
   affected_repayment_sources: AffectedRepaymentSource[];
   non_credit_alternatives: Lever[];
   adjustments: Adjustment[];
   stressed_analysis: Analysis;
+}
+
+export interface StressPresetResult {
+  sme_id: string;
+  invoice_id: string;
+  presets: number[];
+  results: StressResult[];
 }
 
 export interface ManualFallbackOption {
@@ -334,6 +415,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ invoice_id: invoiceId, delay_days: delayDays }),
     }),
+  stressPresets: (smeId: string, invoiceId?: string) =>
+    request<StressPresetResult>(
+      `/api/v1/stress-test/${smeId}/presets${invoiceId ? `?invoice_id=${encodeURIComponent(invoiceId)}` : ""}`,
+      { method: "POST" },
+    ),
   chat: (smeId: string, message: string) =>
     request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
       method: "POST",

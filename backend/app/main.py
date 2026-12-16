@@ -54,7 +54,7 @@ from app.security.consent import (
     SMENotFoundError,
 )
 from app.security.pii import redact_text_for_log
-from app.stress.models import StressTestRequest, StressTestResponse
+from app.stress.models import StressPresetResponse, StressTestRequest, StressTestResponse
 from app.stress.orchestrator import StressTestOrchestrator
 
 logger = logging.getLogger("h4b_wc_agent")
@@ -529,12 +529,13 @@ def create_app(
         engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
     ) -> CashflowForecast:
-        """Compute 26-week Reference Cash Position B(k), buffer, and funding needs (T-01, T-09)."""
+        """Compute 26-week Reference Cash Position B(k), buffer, funding needs (T-01, T-09)
+        and the BR-02 decision-matrix branch for the Decision Banner."""
         normalized_sme = sme_id.strip()
         if active_store.get_active_consent(normalized_sme, "core_banking") is None:
             raise ConsentRequiredError(normalized_sme, "core_banking")
         try:
-            return engine.forecast(normalized_sme)
+            return engine.forecast_with_branch(normalized_sme)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -645,6 +646,27 @@ def create_app(
         require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
         try:
             return orchestrator.run(normalized_sme, payload.invoice_id, payload.delay_days)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
+    @application.post(
+        "/api/v1/stress-test/{sme_id}/presets",
+        response_model=StressPresetResponse,
+        tags=["stress"],
+    )
+    def post_stress_presets(
+        sme_id: str,
+        orchestrator: Annotated[StressTestOrchestrator, Depends(get_stress_orchestrator)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        invoice_id: str | None = None,
+    ) -> StressPresetResponse:
+        """Run default +7/+14/+28-day delay presets (Section 8.4)."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        try:
+            return orchestrator.run_presets(normalized_sme, invoice_id)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)

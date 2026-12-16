@@ -26,9 +26,9 @@ h4b-wc-agent/
 │       ├── llm/                    # LLM client (OpenAI-compatible), prompts, guardrails, fallback deterministic
 │       ├── review/                 # Khối 3: RM Review/Approve workflow + audit trail (SQLite riêng)
 │       └── security/               # PII masking & quản lý Consent theo từng sme_id
-├── docs/                           # api-specification.md (D7), prompt-engineering.md (D8)
+├── docs/                           # api-specification.md (D7), prompt-engineering.md (D8), pain-code-rules.md
 ├── frontend/                       # React + Vite + TS: 6 màn hình RM (dashboard → review)
-├── scripts/                        # e2e_demo.py: kiểm chứng 4 tình huống demo qua API thật
+├── scripts/                        # e2e_demo.py: kiểm chứng 5 tình huống demo qua API thật
 ├── tests/                          # Unit tests, API integration tests, real-dataset smoke tests
 ├── .env.example                    # Mẫu biến môi trường (copy thành .env, không commit .env)
 ├── .editorconfig
@@ -184,9 +184,20 @@ pytest -v
 * Thứ tự xếp hạng phương án vẫn theo tiêu chí deterministic (ready → timely → residual → chi phí → tốc độ); `score` hiển thị tham khảo cho RM.
 * LLM hiện chỉ điều phối 3 hành động (`stress_test`, `explain`, `optimize`); Buyer Payment Reliability nằm ở Roadmap sau MVP.
 
-### Testing 4 Tình huống Demo (đã chạy end-to-end trên dataset thật + UI)
-* [x] **Tình huống 1 — `SME0009` (thi_truong):** nhu cầu 5,31 tỷ; 5 phương án eligible; top `P-MB-WC` (5,31 tỷ, điểm 77); VPBank alternative `P-VPB-REV` kèm reason_gap (chi phí cao hơn ~26,8 triệu, điểm 76); stress-test hóa đơn đầu `AR-SME0009-0057` chậm 14 ngày → nguồn trả nợ an toàn.
-* [x] **Tình huống 2 — `SME1091` (chi_vpbank):** chỉ xét sản phẩm VPBank; top `P-VPB-FACT` (4,035 tỷ, điểm 81); chẩn đoán phát hiện khách chậm trả; 4 phương án nội bộ VPBank.
-* [x] **Tình huống 3 — `SME0007` (thi_truong):** phát hiện lỗ vận hành cơ cấu (`lo_van_hanh_co_cau`) → quyết định `do_not_borrow_structural` dù có 6 phương án đủ điều kiện hồ sơ — Responsible financing.
-* [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, chi_vpbank):** chỉ có `P-VPB-HKD` đủ điều kiện đối tượng hộ kinh doanh; top `P-VPB-HKD` (1,533 tỷ, điểm 75).
-* [x] Cả 4 tình huống chạy đủ flow: consent → diagnosis → analyze → stress-test → advisory chat → review (submit → approve → publish) — script `scripts/e2e_demo.py`, kết quả `FAILURES: none`.
+### Testing 5 Tình huống Demo (đã chạy end-to-end trên dataset thật, kiểm chứng lại theo BRD 16/12/2026)
+* [x] **Tình huống 1 — `SME0009` (thi_truong, nhánh 4b):** nhu cầu 5,306 tỷ; 5/14 phương án qua Appendix A; top `P-MB-WC` **ready** (5,306 tỷ, 124 ngày dùng vốn, chi phí 229,2 triệu, điểm 75); VPBank alternative `P-VPB-REV` (chi phí 262,2 triệu, cao hơn 33,0 triệu, điểm 73) kèm reason_gap; quyết định `conditional_financing`.
+* [x] **Tình huống 2 — `SME1091` (chi_vpbank, nhánh 3):** chỉ xét sản phẩm VPBank; top `P-VPB-FACT` **ready** (4,035 tỷ, 54 ngày, chi phí 97,9 triệu, điểm 81); thiếu đăng ký kinh doanh + tờ khai thuế.
+* [x] **Tình huống 3 — `SME0007` (thi_truong, nhánh 4a):** biên gộp 15,24% < chi phí vận hành/doanh thu 25,14%, EBITDA âm 12/12 tháng → `do_not_borrow_structural` dù 6/14 sản phẩm qua Appendix A và đủ 5 giấy tờ chung — eligibility không đồng nghĩa affordability.
+* [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure` (thu sớm công nợ + vốn chủ rồi retest); `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).
+* [x] **Tình huống 5 — `SME1339` (hộ kinh doanh thiếu BCTC, nhánh 3):** `bctc = thieu` không bị loại tự động; định cỡ theo sao kê VND + hóa đơn điện tử; `P-VPB-OD-HDDT` **ready** (279 triệu, 58 ngày); BCTC và sao kê được gắn nhãn thiếu trong checklist tách bank/customer.
+* [x] Cả 5 tình huống chạy đủ flow: consent → diagnosis (P01–P16) → analyze (decision branch) → stress presets (+7/+14/+28) → advisory chat → review (submit → approve → publish) — script `scripts/e2e_demo.py`, kết quả `FAILURES: none`.
+
+### Tính năng bổ sung theo BRD 16/12/2026
+* **Decision matrix 13w/26w (BR-02):** mọi hồ sơ được phân nhánh 1/2/3/4a/4b kèm hành động bắt buộc và định hướng kỳ hạn (nhánh 3: 45–180 ngày; nhánh 4b: 270–365 ngày), hiển thị ở Decision Banner trên UI.
+* **Nhãn nguyên nhân chuẩn P01–P16 (BR-03, §8.6):** gán deterministic từ đủ 15 bảng; payroll-day-5 (P11, 115 hồ sơ), anchor buyer mở bao thanh toán/SCF, quá hạn AR/AP (P01/P12), lỗ cơ cấu (P16).
+* **Structural gate thống nhất (§8.2):** biên gộp + EBITDA 12 tháng; mâu thuẫn bằng chứng → cờ `rm_review_required` thay vì tự động duyệt/từ chối.
+* **Data Contract 5 kiểm soát (§8.6):** parsing an toàn, loại 85 tài khoản USD, tách 260 bút toán `rut_von_chu` (balancing), đối soát VND 1.350/1.350 tài khoản, không cộng dồn kép khi dịch chuyển dòng tiền.
+* **Two-tier D12 (§8.5):** khuyến nghị vô điều kiện (ready) yêu cầu `days_used ≤ kỳ hạn catalogue`; D12 (>1,5× loại; >1,25× trừ 25 điểm) chỉ áp cho ứng viên có điều kiện; coverage band ≥70%/45–70%/<45%.
+* **Feasibility gate (§8.4):** gắn giải ngân/trả nợ vào đúng tuần; thủng buffer sau tất toán hiển thị riêng, không phục hồi trước tuần 26 → không ready.
+* **Checklist BR-11:** tách giấy tờ ngân hàng truy xuất (có consent: `sao_ke`, `uy_quyen_cic`) vs khách hàng cung cấp (`dk_kd`/`dk_hkd`, `to_khai_thue`, `bctc`), gắn nhãn "không rõ" khi thiếu dữ liệu.
+* **Stress-test (§8.4):** preset mặc định +7/+14/+28 ngày qua `POST /api/v1/stress-test/{sme_id}/presets`; kịch bản vượt tuần 26 được gắn cờ `horizon_exceeded` (unverified), không giả định tiền sau kỳ dự báo.

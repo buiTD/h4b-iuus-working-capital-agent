@@ -5,6 +5,7 @@ import {
   Analysis,
   ChatResponse,
   ScenarioTrace,
+  StressPresetResult,
   StressResult,
   SuggestedScenario,
 } from "../api";
@@ -16,6 +17,7 @@ export default function StressTest({ smeId }: { smeId: string }) {
   const [invoiceId, setInvoiceId] = useState("");
   const [days, setDays] = useState(14);
   const [result, setResult] = useState<StressResult | null>(null);
+  const [presets, setPresets] = useState<StressPresetResult | null>(null);
   const [question, setQuestion] = useState("");
   const [chatReply, setChatReply] = useState<ChatResponse | null>(null);
   const [error, setError] = useState("");
@@ -68,11 +70,28 @@ export default function StressTest({ smeId }: { smeId: string }) {
     if (!targetInvoice) return;
     setLoading(true);
     setError("");
+    setPresets(null);
     try {
       setResult(await api.stressTest(smeId, targetInvoice, targetDays));
     } catch (e) {
       setError(String(e));
       setResult(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runPresets = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await api.stressPresets(smeId, invoiceId || undefined);
+      setPresets(data);
+      setResult(data.results[data.results.length - 1] ?? null);
+      if (data.invoice_id) setInvoiceId(data.invoice_id);
+    } catch (e) {
+      setError(String(e));
+      setPresets(null);
     } finally {
       setLoading(false);
     }
@@ -195,6 +214,33 @@ export default function StressTest({ smeId }: { smeId: string }) {
             </button>
           </div>
         )}
+        <div style={{ marginTop: "8px" }}>
+          <button type="button" onClick={() => void runPresets()} disabled={loading}>
+            Chạy 3 preset mặc định (+7 / +14 / +28 ngày)
+          </button>
+        </div>
+        {presets && (
+          <table style={{ marginTop: "8px" }}>
+            <thead>
+              <tr>
+                <th>Preset</th>
+                <th>Quyết định sau stress</th>
+                <th>Đáy số dư</th>
+                <th>Đứt nguồn trả nợ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {presets.results.map((r) => (
+                <tr key={r.scenario.delay_days}>
+                  <td>+{r.scenario.delay_days} ngày</td>
+                  <td>{r.stressed_decision}</td>
+                  <td>{fmtVnd(r.stressed_analysis.forecast.lowest_balance_vnd)}</td>
+                  <td>{r.repayment_broken ? "Có" : r.risk_increased ? "Rủi ro tăng" : "Không"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {error && <p className="error">{error}</p>}
@@ -205,6 +251,12 @@ export default function StressTest({ smeId }: { smeId: string }) {
             Kết quả: {result.scenario.invoice_id} chậm {result.scenario.delay_days} ngày (
             {result.scenario.original_date} → {result.scenario.revised_date})
           </h3>
+          {result.mapping_status === "horizon_exceeded" && (
+            <p className="error">
+              Khoản thu sau dịch chuyển vượt quá tuần 26 — kịch bản ở trạng thái chưa xác minh
+              (unverified), không giả định tiền xuất hiện sau kỳ dự báo.
+            </p>
+          )}
           <p>
             Đáy số dư trước: {fmtVnd(result.scenario.base_lowest_balance_vnd)} — Sau:{" "}
             {fmtVnd(result.stressed_analysis.forecast.lowest_balance_vnd)} —{" "}

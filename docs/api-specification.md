@@ -40,15 +40,23 @@ Scopes: `cic`, `core_banking`, `e_invoice`.
 
 | Method | Path | Consent | Mô tả |
 |---|---|---|---|
-| GET | `/api/v1/cashflow/forecast/{sme_id}` | `core_banking` | B(0)→B(26), Safety Buffer, Factual Deficit, funding need 13w/26w |
-| GET | `/api/v1/cashflow/analyze/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Phân tích đầy đủ: quyết định, xếp hạng phương án, VPBank alternative, nguồn trả nợ |
+| GET | `/api/v1/cashflow/forecast/{sme_id}` | `core_banking` | B(0)→B(26), Safety Buffer, Factual Deficit, funding need 13w/26w, `buffer_breach_weeks`, `decision_branch` (BR-02 Decision Banner) |
+| GET | `/api/v1/cashflow/analyze/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Phân tích đầy đủ: quyết định, xếp hạng phương án, VPBank alternative, nguồn trả nợ, `decision_branch`, `structural_gate`, `data_controls`, `checklist` tách bank/customer |
 | GET | `/api/v1/cashflow/evaluate/{sme_id}` | như trên | Alias của analyze, kèm `invoice_id`+`delay_days` tuỳ chọn |
-| GET | `/api/v1/diagnosis/{sme_id}` | `core_banking`+`e_invoice` | Chẩn đoán nguyên nhân (BR-03) + đề xuất đòn bẩy phi tín dụng |
+| GET | `/api/v1/diagnosis/{sme_id}` | `core_banking`+`e_invoice` | Chẩn đoán nguyên nhân (BR-03) + nhãn chuẩn `pain_codes` P01–P16, `payroll_urgency`, `anchor_buyers` + đề xuất đòn bẩy phi tín dụng |
 | POST | `/api/v1/diagnosis/{sme_id}/optimize` | `core_banking`+`e_invoice` | Mô phỏng đòn bẩy: `{levers: [{lever, invoice_ids?, discount_pct?, bill_ids?, extra_days?, amount_vnd?}]}` → nhu cầu trước/sau (BR-04) |
 
-Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financing`, `defer_and_restructure`, `do_not_borrow_structural`.
+Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financing`, `defer_and_restructure`, `partial_financing` (45–70% coverage, phần thiếu vốn chủ), `no_feasible_credit` (<45% hoặc không có sản phẩm đủ điều kiện), `do_not_borrow_structural`.
 
-Điều kiện dataset bổ sung ngoài Appendix A: **D11** số tiền định lượng ≥ 50.000.000 VND; **D12** số ngày dùng vốn ≤ 1,5× kỳ hạn (vượt 1,25× bị trừ 25 điểm `score`).
+`decision_branch` (BR-02, §8.2): nhánh `1` (không cần vốn), `2` (lỗ hổng trễ tuần 14–26), `3` (lỗ hổng ngắn hạn, kỳ hạn 45–180 ngày; `monitoring_only=true` khi chỉ thủng buffer), `4a` (kéo dài + lỗ cơ cấu), `4b` (kéo dài + có lãi, kỳ hạn 270–365 ngày; `subgroup` = `recover_slowly`/`dip_deeper`).
+
+`structural_gate` (§8.2): `gate_met` (biên gộp + nhu cầu > 1 tháng opex), `ebitda_corroborates` (EBITDA âm ≥ 6/12 tháng); mâu thuẫn → `rm_review_required=true`.
+
+`data_controls` (§8.6): số tài khoản USD loại trừ, đối soát VND theo bộ lọc (`VND`/`thanh_cong`/trước 2026-12-03), bút toán `rut_von_chu` (balancing), ngày chi trọng yếu/thu vụ thiếu, AR/AP quá hạn.
+
+`checklist` (BR-11): từng giấy tờ gắn `source` = `bank_retrieved` (`sao_ke`, `uy_quyen_cic`) / `customer_supplied` (`dk_kd`, `dk_hkd`, `to_khai_thue`, `bctc`) / `unknown` + cờ `missing`.
+
+Điều kiện dataset bổ sung ngoài Appendix A: **D11** số tiền định lượng ≥ 50.000.000 VND; **D12** two-tier (§8.5): phương án vô điều kiện (ready) yêu cầu `days_used ≤ kỳ hạn catalogue`; ứng viên có điều kiện vượt 1,25× kỳ hạn bị trừ 25 điểm, vượt 1,5× bị loại (`beyond_catalogue_tenor=true` → không ready). Sản phẩm hạn mức/thấu chi/vay theo dòng tiền đo `days_used` tới tuần số dư tự phục hồi đủ buffer; `P-VPB-OD-HDDT` trả theo hóa đơn định danh. `coverage_band`: `shortlist` (≥70%), `partial` (45–70%), `insufficient` (<45%).
 
 Điểm `score` 0–100 theo `recommendation-logic.md`: bình thường 34% đáp ứng + 36% chi phí + 16% kịp tiến độ + 14% kỳ hạn; khẩn cấp (ngày chi ≤ 4 ngày và không tự xoay được) 30/16/40/14.
 
@@ -56,7 +64,8 @@ Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financ
 
 | Method | Path | Consent | Mô tả |
 |---|---|---|---|
-| POST | `/api/v1/stress-test/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Body `{invoice_id, delay_days 1-28}` → tính lại 26 tuần một lần, trả về so sánh trước/sau (`comparison`: đáy số dư, tuần âm đầu, nhu cầu vốn 13w/26w, nguồn trả), `repayment_broken`, `risk_increased`, danh sách `affected_repayment_sources`, phương án phi tín dụng ưu tiên (`non_credit_alternatives` khi `risk_increased=True`), và đề xuất tự điều chỉnh (`giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen`) |
+| POST | `/api/v1/stress-test/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Body `{invoice_id, delay_days 1-28}` → tính lại 26 tuần một lần, trả về so sánh trước/sau (`comparison`: đáy số dư, tuần âm đầu, nhu cầu vốn 13w/26w, nguồn trả), `repayment_broken`, `risk_increased`, `mapping_status` (`verified` / `horizon_exceeded` khi khoản thu dịch chuyển vượt tuần 26 — kịch bản unverified), danh sách `affected_repayment_sources`, phương án phi tín dụng ưu tiên (`non_credit_alternatives` khi `risk_increased=True`), và đề xuất tự điều chỉnh (`giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen`) |
+| POST | `/api/v1/stress-test/{sme_id}/presets?invoice_id=` | `core_banking`+`cic`+`e_invoice` | Chạy 3 preset mặc định +7/+14/+28 ngày (§8.4) trên một hóa đơn (mặc định khoản lớn nhất trong `stress_candidates`) → `results[]` theo thứ tự preset |
 
 ## 6. Advisory chat (AI điều phối kịch bản rủi ro — T-10)
 
