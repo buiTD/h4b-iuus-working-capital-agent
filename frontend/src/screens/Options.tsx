@@ -1,192 +1,361 @@
-import { useState } from "react";
-import { api, fmtVnd, Analysis, CreditFile } from "../api";
+import { useEffect, useState } from "react";
+import { api, fmtDate, Analysis, ChecklistItem, CreditFile } from "../api";
 import DecisionBanner from "../components/DecisionBanner";
+import { COVERAGE_BAND, DECISION, labelOf } from "../labels";
+import {
+  EmptyState,
+  ErrorNotice,
+  LabelBadge,
+  Metric,
+  Money,
+  Notice,
+  ScreenHeader,
+  Spinner,
+  useRequestGuard,
+} from "../components/ui";
 
-const BAND_LABEL: Record<string, string> = {
-  shortlist: "≥70%",
-  partial: "45–70%",
-  insufficient: "<45%",
-  none: "—",
-};
+interface Props {
+  smeId: string;
+  consented: boolean;
+  onGoConsent: () => void;
+}
 
-export default function Options({ smeId }: { smeId: string }) {
+function pct(rate: number | null | undefined): string {
+  return rate ? `${(rate * 100).toFixed(2)}%/năm` : "—";
+}
+
+function ChecklistGroup({ title, items }: { title: string; items: ChecklistItem[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <h4>{title}</h4>
+      <ul className="doc-list">
+        {items.map((c) => {
+          const state = c.source === "unknown" ? "unknown" : c.missing ? "missing" : "ok";
+          return (
+            <li key={c.ma_ho_so} className={state}>
+              <span className="doc-icon" aria-hidden="true">
+                {state === "ok" ? "✓" : state === "missing" ? "✕" : "?"}
+              </span>
+              <span>{c.ten_ho_so}</span>
+              <span className="doc-state">
+                {state === "ok" ? "Đủ" : state === "missing" ? "Thiếu" : "Chưa rõ"}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+export default function Options({ smeId, consented, onGoConsent }: Props) {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [creditFile, setCreditFile] = useState<CreditFile | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const guard = useRequestGuard();
 
   const run = async () => {
+    const ticket = guard.next();
     setLoading(true);
-    setError("");
+    setError(null);
     setCreditFile(null);
     try {
       const result = await api.analyze(smeId);
+      if (!guard.isCurrent(ticket)) return;
       setAnalysis(result);
       const product = result.top_option?.ma_san_pham;
-      if (product) setCreditFile(await api.creditFile(smeId, product));
+      if (product) {
+        try {
+          const file = await api.creditFile(smeId, product);
+          if (guard.isCurrent(ticket)) setCreditFile(file);
+        } catch (e) {
+          // Keep the analysis visible; only the product checklist is unavailable.
+          if (guard.isCurrent(ticket)) setError(e);
+        }
+      }
     } catch (e) {
-      setError(String(e));
-      setAnalysis(null);
+      if (guard.isCurrent(ticket)) {
+        setError(e);
+        setAnalysis(null);
+      }
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(ticket)) setLoading(false);
     }
   };
 
+  useEffect(() => {
+    guard.cancel();
+    setAnalysis(null);
+    setCreditFile(null);
+    setError(null);
+    setLoading(false);
+    if (consented) void run();
+  }, [smeId, consented]);
+
+  const top = analysis?.top_option ?? null;
+  const alt = analysis?.vpbank_alternative ?? null;
+  const checklist = analysis?.checklist ?? [];
+
   return (
-    <section>
-      <h2>So sánh phương án & Ghép sản phẩm</h2>
-      <button onClick={run} disabled={loading}>
-        {loading ? "Đang đánh giá..." : `Đánh giá sản phẩm cho ${smeId}`}
-      </button>
-      {error && <p className="error">{error}</p>}
+    <section className="screen">
+      <ScreenHeader
+        step={4}
+        title="So sánh phương án & ghép sản phẩm"
+        description="Sàng lọc sản phẩm theo điều kiện Appendix A, định cỡ khoản vay và xếp hạng theo khả năng đáp ứng."
+        actions={
+          <button type="button" onClick={() => void run()} disabled={loading}>
+            {loading ? <Spinner label="Đang đánh giá..." /> : analysis ? "Đánh giá lại" : "Đánh giá sản phẩm"}
+          </button>
+        }
+      />
+      {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
+      {!analysis && !loading && error === null && (
+        <EmptyState title="Chưa có đánh giá">
+          Nhấn <strong>Đánh giá sản phẩm</strong> để so sánh phương án cho {smeId}.
+        </EmptyState>
+      )}
+      {loading && !analysis && <div className="skeleton" />}
       {analysis && (
         <>
+          <div className="summary-bar">
+            <div>
+              <span className="muted small">Khuyến nghị của hệ thống</span>
+              <div className="summary-value">
+                <LabelBadge def={labelOf(DECISION, analysis.decision)} code={analysis.decision} />
+              </div>
+            </div>
+            <div>
+              <span className="muted small">Phạm vi tư vấn</span>
+              <div className="summary-value">
+                {analysis.pham_vi_tu_van === "chi_vpbank"
+                  ? "Chỉ sản phẩm VPBank"
+                  : analysis.pham_vi_tu_van === "thi_truong"
+                    ? "Toàn thị trường"
+                    : analysis.pham_vi_tu_van}
+              </div>
+            </div>
+            <div>
+              <span className="muted small">Phải thu / Phải trả</span>
+              <div className="summary-value">
+                <Money value={analysis.total_ar_vnd} /> / <Money value={analysis.total_ap_vnd} />
+              </div>
+            </div>
+          </div>
+
           {analysis.decision_branch && <DecisionBanner branch={analysis.decision_branch} />}
           {analysis.structural_gate?.rm_review_required && (
-            <p className="error">
-              Bằng chứng lỗ cơ cấu mâu thuẫn (biên gộp vs EBITDA) — cần RM xem xét:{" "}
+            <Notice tone="danger" title="Bằng chứng lỗ cơ cấu mâu thuẫn (biên gộp và EBITDA), cần RM xem xét">
               {analysis.structural_gate.note}
-            </p>
+            </Notice>
           )}
-          <p>
-            Quyết định đề xuất: <span className="badge info">{analysis.decision}</span> — Phạm vi:{" "}
-            {analysis.pham_vi_tu_van}
-          </p>
-          {analysis.top_option && (
-            <div className="card highlight">
-              <h3>
-                Phương án dẫn đầu: {analysis.top_option.ten_san_pham} (
-                {analysis.top_option.ma_san_pham})
-              </h3>
-              <p>
-                Số tiền: <strong>{fmtVnd(analysis.top_option.amount_vnd)}</strong> — Chi phí ước
-                tính: {fmtVnd(analysis.top_option.estimated_cost_vnd)} — Lãi suất:{" "}
-                {analysis.top_option.annual_rate
-                  ? `${(analysis.top_option.annual_rate * 100).toFixed(2)}%/năm`
-                  : "—"}{" "}
-                — Điểm: {analysis.top_option.score}/100
-              </p>
-              <p>
-                Giải ngân sớm nhất: {analysis.top_option.earliest_disbursement_date} — Ngày trả
-                hết dự kiến: {analysis.top_option.payoff_date ?? "chưa xác định"}
-              </p>
-              <p>
-                Nguồn trả nợ:{" "}
-                {analysis.top_option.repayment_sources
-                  .map((s) => `${s.record_id} (${fmtVnd(s.amount_vnd)}, ${s.expected_date})`)
-                  .join("; ") || "chưa gắn được nguồn"}
-              </p>
-              <p className="risk">Ghi chú rủi ro: {analysis.top_option.risk_note}</p>
-            </div>
-          )}
-          {analysis.vpbank_alternative && (
-            <div className="card vpbank">
-              <h3>Phương án VPBank gần nhất (§6.3)</h3>
-              <p>
-                {analysis.vpbank_alternative.ten_san_pham} (
-                {analysis.vpbank_alternative.ma_san_pham}) —{" "}
-                {fmtVnd(analysis.vpbank_alternative.amount_vnd)} — Điểm:{" "}
-                {analysis.vpbank_alternative.score}/100
-              </p>
-              <p>{analysis.vpbank_alternative.reason_gap}</p>
-            </div>
-          )}
-          <h3>Bảng xếp hạng phương án</h3>
-          <table>
-            <thead>
-              <tr>
-                <th>Sản phẩm</th>
-                <th>Nhà cung cấp</th>
-                <th>Số tiền</th>
-                <th>Chi phí</th>
-                <th>Đáp ứng</th>
-                <th>Điểm</th>
-                <th>Sẵn sàng</th>
-              </tr>
-            </thead>
-            <tbody>
-              {analysis.ranked_options.map((o) => (
-                <tr key={o.ma_san_pham}>
-                  <td>{o.ma_san_pham}</td>
-                  <td>{o.nha_cung_cap}</td>
-                  <td>{fmtVnd(o.amount_vnd)}</td>
-                  <td>{fmtVnd(o.estimated_cost_vnd)}</td>
-                  <td>
-                    {BAND_LABEL[o.coverage_band] ?? o.coverage_band}
-                    {o.beyond_catalogue_tenor && " · vượt kỳ hạn"}
-                    {o.buffer_breach_after_payoff &&
-                      (o.buffer_recovers_by_week26
-                        ? " · thủng buffer (phục hồi)"
-                        : " · thủng buffer")}
-                  </td>
-                  <td>{o.score}</td>
-                  <td>{o.ready ? "✓" : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {analysis.ineligible_options.length > 0 && (
-            <>
-              <h3>Sản phẩm bị loại</h3>
-              <ul className="mono-list">
-                {analysis.ineligible_options.map((o) => (
-                  <li key={o.ma_san_pham}>
-                    {o.ma_san_pham}: [{o.first_rule_id}] {o.first_reason}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {analysis.checklist && analysis.checklist.length > 0 && (
-            <div className="card">
-              <h3>Checklist hồ sơ (BR-11) — tách ngân hàng / khách hàng</h3>
-              <h4>Ngân hàng truy xuất (có consent)</h4>
-              <ul className="mono-list">
-                {analysis.checklist
-                  .filter((c) => c.source === "bank_retrieved")
-                  .map((c) => (
-                    <li key={c.ma_ho_so} className={c.missing ? "missing" : ""}>
-                      {c.missing ? "Thiếu" : "Đủ"}: {c.ten_ho_so}
-                    </li>
-                  ))}
-              </ul>
-              <h4>Khách hàng cung cấp</h4>
-              <ul className="mono-list">
-                {analysis.checklist
-                  .filter((c) => c.source === "customer_supplied")
-                  .map((c) => (
-                    <li key={c.ma_ho_so} className={c.missing ? "missing" : ""}>
-                      {c.missing ? "Thiếu" : "Đủ"}: {c.ten_ho_so}
-                    </li>
-                  ))}
-              </ul>
-              {analysis.checklist.some((c) => c.source === "unknown") && (
-                <>
-                  <h4>Chưa rõ tình trạng</h4>
-                  <ul className="mono-list">
-                    {analysis.checklist
-                      .filter((c) => c.source === "unknown")
-                      .map((c) => (
-                        <li key={c.ma_ho_so}>{c.ten_ho_so} (không rõ)</li>
-                      ))}
-                  </ul>
-                </>
-              )}
-            </div>
-          )}
-          {creditFile && (
-            <div className="card">
-              <h3>Checklist hồ sơ — {creditFile.ten_san_pham}</h3>
-              {creditFile.missing_documents.length ? (
-                <ul className="mono-list">
-                  {creditFile.missing_documents.map((d) => (
-                    <li key={d} className="missing">
-                      Thiếu: {d}
+
+          {top ? (
+            <div className="card card-primary">
+              <div className="card-head">
+                <div>
+                  <span className="eyebrow">Phương án dẫn đầu</span>
+                  <h3>
+                    {top.ten_san_pham} <span className="muted">({top.ma_san_pham})</span>
+                  </h3>
+                  <span className="muted small">{top.nha_cung_cap}</span>
+                </div>
+                <div className="score" title="Điểm tham khảo 0–100">
+                  <strong>{top.score}</strong>
+                  <span>/100</span>
+                </div>
+              </div>
+              <div className="metrics">
+                <Metric label="Số tiền đề xuất" value={<Money value={top.amount_vnd} />} tone="ok" />
+                <Metric label="Chi phí ước tính" value={<Money value={top.estimated_cost_vnd} />} />
+                <Metric label="Lãi suất" value={pct(top.annual_rate)} />
+                <Metric
+                  label="Thời gian dùng vốn"
+                  value={top.days_used ? `${top.days_used} ngày` : "—"}
+                  hint={`Kỳ hạn tối đa ${top.tenor_days} ngày`}
+                />
+              </div>
+              <dl className="kv">
+                <dt>Giải ngân sớm nhất</dt>
+                <dd>{fmtDate(top.earliest_disbursement_date)}</dd>
+                <dt>Trả hết dự kiến</dt>
+                <dd>{top.payoff_date ? fmtDate(top.payoff_date) : "Chưa xác định"}</dd>
+                <dt>Trạng thái</dt>
+                <dd>
+                  {top.ready ? <span className="badge ok">Sẵn sàng</span> : <span className="badge warn">Có điều kiện</span>}
+                </dd>
+              </dl>
+              <h4>Nguồn trả nợ</h4>
+              {top.repayment_sources.length > 0 ? (
+                <ul className="item-list compact">
+                  {top.repayment_sources.map((s) => (
+                    <li key={s.record_id}>
+                      <span className="mono-text">{s.record_id}</span>
+                      <span className="muted small">{fmtDate(s.expected_date)}</span>
+                      <span className="item-amount">
+                        <Money value={s.amount_vnd} />
+                      </span>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p>Hồ sơ đã đầy đủ theo danh mục hiện có.</p>
+                <p className="muted">Chưa gắn được nguồn trả nợ.</p>
+              )}
+              {top.risk_note && (
+                <Notice tone="warn" title="Ghi chú rủi ro">
+                  {top.risk_note}
+                </Notice>
+              )}
+            </div>
+          ) : (
+            <Notice tone="info" title="Không có phương án vay dẫn đầu">
+              Không có sản phẩm nào đáp ứng đủ điều kiện để đề xuất cho hồ sơ này.
+            </Notice>
+          )}
+
+          {alt && (
+            <div className="card card-accent">
+              <div className="card-head">
+                <div>
+                  <span className="eyebrow">Phương án VPBank gần nhất</span>
+                  <h3>
+                    {alt.ten_san_pham} <span className="muted">({alt.ma_san_pham})</span>
+                  </h3>
+                </div>
+                <div className="score">
+                  <strong>{alt.score}</strong>
+                  <span>/100</span>
+                </div>
+              </div>
+              <p>
+                Số tiền <strong><Money value={alt.amount_vnd} /></strong> · Chi phí ước tính{" "}
+                <Money value={alt.estimated_cost_vnd} /> · Lãi suất {pct(alt.annual_rate)}
+              </p>
+              {alt.reason_gap && <p className="muted">{alt.reason_gap}</p>}
+            </div>
+          )}
+
+          <div className="card">
+            <div className="card-head">
+              <h3>Bảng xếp hạng phương án</h3>
+              <span className="muted small">{analysis.ranked_options.length} sản phẩm đạt điều kiện</span>
+            </div>
+            {analysis.ranked_options.length === 0 ? (
+              <p className="muted">Không có sản phẩm nào đạt điều kiện.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Sản phẩm</th>
+                      <th>Nhà cung cấp</th>
+                      <th className="num">Số tiền</th>
+                      <th className="num">Chi phí</th>
+                      <th>Mức đáp ứng</th>
+                      <th className="num">Điểm</th>
+                      <th>Sẵn sàng</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analysis.ranked_options.map((o, i) => (
+                      <tr key={o.ma_san_pham} className={i === 0 ? "row-top" : ""}>
+                        <td>{i + 1}</td>
+                        <td>
+                          <strong>{o.ma_san_pham}</strong>
+                          <div className="muted small">{o.ten_san_pham}</div>
+                        </td>
+                        <td>{o.nha_cung_cap}</td>
+                        <td className="num">
+                          <Money value={o.amount_vnd} />
+                        </td>
+                        <td className="num">
+                          <Money value={o.estimated_cost_vnd} />
+                        </td>
+                        <td>
+                          <div className="tag-row">
+                            <LabelBadge def={labelOf(COVERAGE_BAND, o.coverage_band)} code={o.coverage_band} />
+                            {o.beyond_catalogue_tenor && <span className="badge warn">Vượt kỳ hạn</span>}
+                            {o.buffer_breach_after_payoff && (
+                              <span className={`badge ${o.buffer_recovers_by_week26 ? "info" : "danger"}`}>
+                                {o.buffer_recovers_by_week26 ? "Dưới vùng đệm (có phục hồi)" : "Dưới vùng đệm"}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="num strong">{o.score}</td>
+                        <td>{o.ready ? <span className="badge ok">✓ Có</span> : <span className="muted">—</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {analysis.ineligible_options.length > 0 && (
+            <details className="details card">
+              <summary>Sản phẩm bị loại ({analysis.ineligible_options.length})</summary>
+              <ul className="item-list compact">
+                {analysis.ineligible_options.map((o) => (
+                  <li key={o.ma_san_pham}>
+                    <strong>{o.ma_san_pham}</strong>
+                    {o.first_rule_id && <span className="code-tag info">{o.first_rule_id}</span>}
+                    <span className="muted small">{o.first_reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {(checklist.length > 0 || creditFile) && (
+            <div className="grid-2">
+              {checklist.length > 0 && (
+                <div className="card">
+                  <h3>Checklist hồ sơ chung</h3>
+                  <ChecklistGroup
+                    title="Ngân hàng tự truy xuất (đã có consent)"
+                    items={checklist.filter((c) => c.source === "bank_retrieved")}
+                  />
+                  <ChecklistGroup
+                    title="Khách hàng cần cung cấp"
+                    items={checklist.filter((c) => c.source === "customer_supplied")}
+                  />
+                  <ChecklistGroup
+                    title="Chưa rõ tình trạng"
+                    items={checklist.filter((c) => c.source === "unknown")}
+                  />
+                </div>
+              )}
+              {creditFile && (
+                <div className="card">
+                  <h3>Hồ sơ cho {creditFile.ten_san_pham}</h3>
+                  {creditFile.missing_documents.length === 0 ? (
+                    <Notice tone="ok" title="Hồ sơ đã đầy đủ theo danh mục hiện có" />
+                  ) : (
+                    <ul className="doc-list">
+                      {creditFile.missing_documents.map((d) => (
+                        <li key={d} className="missing">
+                          <span className="doc-icon" aria-hidden="true">✕</span>
+                          <span>{d}</span>
+                          <span className="doc-state">Thiếu</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {creditFile.available_documents.length > 0 && (
+                    <ul className="doc-list">
+                      {creditFile.available_documents.map((d) => (
+                        <li key={d} className="ok">
+                          <span className="doc-icon" aria-hidden="true">✓</span>
+                          <span>{d}</span>
+                          <span className="doc-state">Đủ</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
             </div>
           )}

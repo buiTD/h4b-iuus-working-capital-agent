@@ -372,6 +372,37 @@ export interface CustomerAdvisory {
   disclaimer: string;
 }
 
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(`${status}: ${message}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function detailToText(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d) => {
+        if (d && typeof d === "object" && "msg" in d) {
+          const loc = Array.isArray((d as { loc?: unknown[] }).loc)
+            ? (d as { loc: unknown[] }).loc.filter((p) => p !== "body").join(".")
+            : "";
+          return loc ? `${loc}: ${(d as { msg: string }).msg}` : (d as { msg: string }).msg;
+        }
+        return String(d);
+      })
+      .join("; ");
+  }
+  if (detail && typeof detail === "object") return JSON.stringify(detail);
+  return "";
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -379,13 +410,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let detail = res.statusText;
+    let code = "";
     try {
       const body = await res.json();
-      detail = body.detail || body.error || detail;
+      code = typeof body.error === "string" ? body.error : "";
+      detail = detailToText(body.detail) || code || detail;
     } catch {
       /* keep statusText */
     }
-    throw new Error(`${res.status}: ${detail}`);
+    throw new ApiError(res.status, code, detail);
   }
   return res.json() as Promise<T>;
 }
@@ -510,4 +543,26 @@ export function fmtVnd(value: number | null | undefined): string {
   if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)} tỷ`;
   if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} tr`;
   return `${value.toLocaleString("vi-VN")} đ`;
+}
+
+/** Full-precision VND amount, used in tooltips next to the compact fmtVnd value. */
+export function fmtVndFull(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  return `${Math.round(value).toLocaleString("vi-VN")} ₫`;
+}
+
+/** ISO date (YYYY-MM-DD) -> dd/mm/yyyy; full timestamps are converted to local time. */
+export function fmtDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(value);
+  if (!m) return value;
+  if (m[4]) {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) {
+      const p = (n: number) => String(n).padStart(2, "0");
+      return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    return `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}`;
+  }
+  return `${m[3]}/${m[2]}/${m[1]}`;
 }
