@@ -17,15 +17,23 @@ from app.db import get_dataset_health, get_readonly_connection
 from app.diagnosis.models import DiagnosisReport, OptimizeRequest, OptimizeResponse
 from app.diagnosis.non_credit import NonCreditOptimizer
 from app.diagnosis.root_cause import DiagnosisEngine
-from app.llm.models import AdvisoryChatRequest, AdvisoryChatResponse
+from app.llm.models import (
+    AdvisoryChatRequest,
+    AdvisoryChatResponse,
+    ScenarioTraceOut,
+    SuggestedScenario,
+)
 from app.llm.service import AdvisoryService
+from app.llm.trace_store import ScenarioTraceStore
 from app.mocks.cic import MockCICService
 from app.mocks.core_banking import MockCoreBankingService
 from app.mocks.einvoice import MockEInvoiceService
 from app.mocks.models import CICReportResponse, CoreBankingResponse, EInvoiceResponse, Provenance
 from app.review.models import (
+    CustomerAdvisoryOut,
     ReviewActionRequest,
     ReviewEditRequest,
+    ReviewScenarioChangeRequest,
     ReviewSessionCreate,
     ReviewSessionOut,
 )
@@ -42,10 +50,11 @@ from app.security.consent import (
     ConsentRequest,
     ConsentRequiredError,
     ConsentStore,
+    CrossCustomerAccessError,
     SMENotFoundError,
 )
 from app.security.pii import redact_text_for_log
-from app.stress.models import StressTestRequest, StressTestResponse
+from app.stress.models import StressPresetResponse, StressTestRequest, StressTestResponse
 from app.stress.orchestrator import StressTestOrchestrator
 
 logger = logging.getLogger("h4b_wc_agent")
@@ -90,11 +99,21 @@ def get_stress_orchestrator(
     return StressTestOrchestrator(resolved_db)
 
 
+def get_trace_store(request: Request) -> ScenarioTraceStore:
+    """Return the app's ScenarioTraceStore, lazily bound to H4B_APP_DB."""
+    store = request.app.state.trace_store
+    if store is None:
+        store = ScenarioTraceStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+        request.app.state.trace_store = store
+    return store
+
+
 def get_advisory_service(
     resolved_db: Annotated[Path, Depends(get_db_path)],
+    active_trace_store: Annotated[ScenarioTraceStore, Depends(get_trace_store)],
 ) -> AdvisoryService:
     """Build the advisory chat service (LLM when configured, fallback otherwise)."""
-    return AdvisoryService(resolved_db)
+    return AdvisoryService(resolved_db, trace_store=active_trace_store)
 
 
 def require_consents(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> None:
@@ -102,6 +121,123 @@ def require_consents(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) 
     for scope in scopes:
         if store.get_active_consent(sme_id, scope) is None:
             raise ConsentRequiredError(sme_id, scope)
+
+
+def _collect_consent_ids(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> list[str]:
+    """Verify all scopes are active for sme_id and return their consent IDs."""
+    consent_ids: list[str] = []
+    for scope in scopes:
+        record = store.get_active_consent(sme_id, scope)  # type: ignore[arg-type]
+        if record is None:
+            raise ConsentRequiredError(sme_id, scope)  # type: ignore[arg-type]
+        if record.consent_id not in consent_ids:
+            consent_ids.append(record.consent_id)
+    return consent_ids
+
+
+def _build_customer_advisory(
+    *,
+    session: ReviewSessionOut,
+    revision_id: str,
+    revision_no: int,
+    note: str,
+    payload: dict[str, Any],
+    consent_ids: list[str],
+    resolved_db: Path,
+) -> CustomerAdvisoryOut:
+    """Assemble customer-facing advisory strictly from an approved/published revision."""
+    analysis: dict[str, Any] = payload.get("analysis") or {}
+    overrides: dict[str, Any] = payload.get("overrides") or {}
+    forecast: dict[str, Any] = analysis.get("forecast") or {}
+
+    top_option: dict[str, Any] | None = (
+        dict(analysis["top_option"]) if analysis.get("top_option") else None
+    )
+    if overrides.get("ma_san_pham"):
+        target_code = str(overrides["ma_san_pham"]).strip()
+        matched = next(
+            (
+                dict(opt)
+                for opt in analysis.get("evaluations", [])
+                if opt.get("ma_san_pham") == target_code
+            ),
+            None,
+        )
+        if matched is not None:
+            top_option = matched
+        elif top_option is not None:
+            top_option["ma_san_pham"] = target_code
+    if overrides.get("amount_vnd") is not None and top_option is not None:
+        top_option["original_amount_vnd"] = top_option.get("amount_vnd")
+        top_option["amount_vnd"] = int(overrides["amount_vnd"])
+
+    repayment_sources: list[dict[str, Any]] = []
+    if top_option and top_option.get("repayment_sources"):
+        repayment_sources = list(top_option["repayment_sources"])
+
+    with get_readonly_connection(resolved_db) as conn:
+        doc_rows = conn.execute(
+            "SELECT ten_ho_so, trang_thai FROM credit_file_items WHERE sme_id = ?",
+            (session.sme_id,),
+        ).fetchall()
+    missing_docs = [str(r["ten_ho_so"]) for r in doc_rows if str(r["trang_thai"]) == "thieu"]
+    available_docs = [str(r["ten_ho_so"]) for r in doc_rows if str(r["trang_thai"]) != "thieu"]
+
+    approve_entry = next(
+        (
+            e
+            for e in reversed(session.audit_trail)
+            if e.action == "approve" and e.revision_no == revision_no
+        ),
+        None,
+    )
+    publish_entry = (
+        next(
+            (
+                e
+                for e in reversed(session.audit_trail)
+                if e.action == "publish" and e.revision_no == revision_no
+            ),
+            None,
+        )
+        if session.status == "published"
+        else None
+    )
+
+    return CustomerAdvisoryOut(
+        session_id=session.session_id,
+        sme_id=session.sme_id,
+        status=session.status,  # type: ignore[arg-type]
+        exported_revision_no=revision_no,
+        revision_id=revision_id,
+        approved_by=approve_entry.actor if approve_entry else session.created_by,
+        approved_at=approve_entry.created_at if approve_entry else session.created_at,
+        published_by=publish_entry.actor if publish_entry else None,
+        published_at=publish_entry.created_at if publish_entry else None,
+        decision=str(analysis.get("decision") or ""),
+        funding_need_13w_vnd=int(forecast.get("funding_need_13w_vnd") or 0),
+        funding_need_26w_vnd=int(forecast.get("funding_need_26w_vnd") or 0),
+        factual_deficit_vnd=int(forecast.get("factual_deficit_vnd") or 0),
+        safety_buffer_vnd=int(forecast.get("safety_buffer_vnd") or 0),
+        recommended_product=top_option,
+        repayment_sources=repayment_sources,
+        vpbank_alternative=analysis.get("vpbank_alternative"),
+        scenario_applied=payload.get("scenario"),
+        rm_note=note,
+        missing_documents=missing_docs,
+        available_documents=available_docs,
+        provenance=Provenance(
+            source_system="rm_review_customer_advisory",
+            source_tables=[
+                "review_sessions",
+                "review_revisions",
+                "credit_file_items",
+                "working_capital_cases",
+            ],
+            record_ids=[session.session_id, revision_id, *consent_ids],
+            query_sme_id=session.sme_id,
+        ),
+    )
 
 
 def get_review_store(request: Request) -> ReviewStore:
@@ -117,6 +253,7 @@ def create_app(
     db_path: Path | str | None = None,
     consent_store: ConsentStore | None = None,
     review_store: ReviewStore | None = None,
+    trace_store: ScenarioTraceStore | None = None,
 ) -> FastAPI:
     """Build FastAPI app with configurable H4B_DATA_DB path and ConsentStore."""
     application = FastAPI(
@@ -132,6 +269,7 @@ def create_app(
     application.state.consent_store = store
     application.state.explicit_db_path = db_path
     application.state.review_store = review_store
+    application.state.trace_store = trace_store
 
     @application.middleware("http")
     async def redact_request_logs(request: Request, call_next: Any) -> Any:
@@ -197,6 +335,20 @@ def create_app(
             content={"error": "REVIEW_WORKFLOW_ERROR", "detail": str(exc)},
         )
 
+    @application.exception_handler(CrossCustomerAccessError)
+    async def handle_cross_customer_error(
+        _request: Request, exc: CrossCustomerAccessError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={
+                "error": "CROSS_CUSTOMER_ACCESS_DENIED",
+                "detail": str(exc),
+                "session_id": exc.session_id,
+                "expected_sme_id": exc.expected_sme_id,
+            },
+        )
+
     @application.get("/health", tags=["system"])
     def health_check(resolved_db: Annotated[Path, Depends(get_db_path)]) -> JSONResponse:
         """Verify H4B_DATA_DB readability and required dataset tables."""
@@ -251,6 +403,38 @@ def create_app(
     ) -> list[ConsentRecord]:
         """List consent records belonging strictly to sme_id."""
         return active_store.list_consents(sme_id)
+
+    @application.post(
+        "/api/v1/consent/{sme_id}/{consent_id}/revoke",
+        tags=["consent"],
+    )
+    def revoke_consent(
+        sme_id: str,
+        consent_id: str,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> JSONResponse:
+        """Revoke an active consent record owned by sme_id."""
+        normalized_sme = sme_id.strip()
+        normalized_cid = consent_id.strip()
+        revoked = active_store.revoke_consent(normalized_sme, normalized_cid)
+        if not revoked:
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content={
+                    "error": "CONSENT_NOT_FOUND",
+                    "detail": (
+                        f"Không tìm thấy consent '{normalized_cid}' cho hồ sơ {normalized_sme}."
+                    ),
+                },
+            )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "revoked": True,
+                "sme_id": normalized_sme,
+                "consent_id": normalized_cid,
+            },
+        )
 
     @application.get(
         "/api/v1/mocks/cic/{sme_id}",
@@ -345,12 +529,13 @@ def create_app(
         engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
     ) -> CashflowForecast:
-        """Compute 26-week Reference Cash Position B(k), buffer, and funding needs (T-01, T-09)."""
+        """Compute 26-week Reference Cash Position B(k), buffer, funding needs (T-01, T-09)
+        and the BR-02 decision-matrix branch for the Decision Banner."""
         normalized_sme = sme_id.strip()
         if active_store.get_active_consent(normalized_sme, "core_banking") is None:
             raise ConsentRequiredError(normalized_sme, "core_banking")
         try:
-            return engine.forecast(normalized_sme)
+            return engine.forecast_with_branch(normalized_sme)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -467,6 +652,27 @@ def create_app(
             ) from exc
 
     @application.post(
+        "/api/v1/stress-test/{sme_id}/presets",
+        response_model=StressPresetResponse,
+        tags=["stress"],
+    )
+    def post_stress_presets(
+        sme_id: str,
+        orchestrator: Annotated[StressTestOrchestrator, Depends(get_stress_orchestrator)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        invoice_id: str | None = None,
+    ) -> StressPresetResponse:
+        """Run default +7/+14/+28-day delay presets (Section 8.4)."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        try:
+            return orchestrator.run_presets(normalized_sme, invoice_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
+    @application.post(
         "/api/v1/advisory/{sme_id}/chat",
         response_model=AdvisoryChatResponse,
         tags=["advisory"],
@@ -486,6 +692,37 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
             ) from exc
+
+    @application.get(
+        "/api/v1/advisory/{sme_id}/traces",
+        response_model=list[ScenarioTraceOut],
+        tags=["advisory"],
+    )
+    def get_advisory_traces(
+        sme_id: str,
+        service: Annotated[AdvisoryService, Depends(get_advisory_service)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> list[ScenarioTraceOut]:
+        """List PII-masked AI scenario traces strictly scoped to sme_id."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        return service.list_traces(normalized_sme, limit=limit)
+
+    @application.get(
+        "/api/v1/advisory/{sme_id}/suggested-scenarios",
+        response_model=list[SuggestedScenario],
+        tags=["advisory"],
+    )
+    def get_suggested_scenarios(
+        sme_id: str,
+        service: Annotated[AdvisoryService, Depends(get_advisory_service)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> list[SuggestedScenario]:
+        """Return 1-click deterministic stress scenarios derived from top candidates."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        return service.suggest_scenarios(normalized_sme)
 
     @application.get(
         "/api/v1/credit-file/{sme_id}/{ma_san_pham}",
@@ -543,20 +780,65 @@ def create_app(
         """Snapshot the current analysis into a draft review session (BR-10)."""
         normalized_sme = payload.sme_id.strip()
         require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
-        store = get_review_store(request)
-        analysis = engine.analyze(normalized_sme)
-        return store.create_session(
-            normalized_sme, payload.created_by, analysis.model_dump(mode="json")
+        if (payload.invoice_id is None) != (payload.delay_days is None):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cần truyền đủ cả invoice_id và delay_days khi tạo phiên theo kịch bản.",
+            )
+        scenario_tuple = (
+            (payload.invoice_id.strip(), payload.delay_days)
+            if payload.invoice_id and payload.delay_days is not None
+            else None
         )
+        scenario_meta = (
+            {"invoice_id": scenario_tuple[0], "delay_days": scenario_tuple[1]}
+            if scenario_tuple is not None
+            else None
+        )
+        try:
+            analysis = engine.analyze(normalized_sme, scenario=scenario_tuple)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        store = get_review_store(request)
+        return store.create_session(
+            normalized_sme,
+            payload.created_by,
+            analysis.model_dump(mode="json"),
+            scenario=scenario_meta,
+        )
+
+    @application.get(
+        "/api/v1/review/sessions",
+        response_model=list[ReviewSessionOut],
+        tags=["review"],
+    )
+    def list_review_sessions(
+        sme_id: Annotated[str, Query(min_length=1)],
+        request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> list[ReviewSessionOut]:
+        """List review sessions belonging strictly to sme_id (requires 'cic' consent)."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("cic",))
+        return get_review_store(request).list_sessions_for_sme(normalized_sme)
 
     @application.get(
         "/api/v1/review/sessions/{session_id}",
         response_model=ReviewSessionOut,
         tags=["review"],
     )
-    def get_review_session(session_id: str, request: Request) -> ReviewSessionOut:
+    def get_review_session(
+        session_id: str,
+        request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        sme_id: Annotated[str | None, Query()] = None,
+    ) -> ReviewSessionOut:
         """Load a review session with revisions and audit trail."""
-        return get_review_store(request).get_session(session_id.strip())
+        session = get_review_store(request).get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_consents(active_store, session.sme_id, ("cic",))
+        return session
 
     @application.post(
         "/api/v1/review/sessions/{session_id}/submit",
@@ -564,11 +846,18 @@ def create_app(
         tags=["review"],
     )
     def submit_review_session(
-        session_id: str, payload: ReviewActionRequest, request: Request
+        session_id: str,
+        payload: ReviewActionRequest,
+        request: Request,
+        sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
         """Move a draft/returned session into review."""
         return get_review_store(request).act(
-            session_id.strip(), "submit", payload.actor, payload.reason
+            session_id.strip(),
+            "submit",
+            payload.actor,
+            payload.reason,
+            expected_sme_id=sme_id,
         )
 
     @application.post(
@@ -577,7 +866,10 @@ def create_app(
         tags=["review"],
     )
     def edit_review_session(
-        session_id: str, payload: ReviewEditRequest, request: Request
+        session_id: str,
+        payload: ReviewEditRequest,
+        request: Request,
+        sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
         """RM edits amount/product; creates a new revision and resets to draft."""
         overrides = {
@@ -594,6 +886,61 @@ def create_app(
             payload.actor,
             overrides=overrides,
             note=payload.note,
+            expected_sme_id=sme_id,
+        )
+
+    @application.post(
+        "/api/v1/review/sessions/{session_id}/scenario",
+        response_model=ReviewSessionOut,
+        tags=["review"],
+    )
+    def change_review_scenario(
+        session_id: str,
+        payload: ReviewScenarioChangeRequest,
+        request: Request,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        sme_id: Annotated[str | None, Query()] = None,
+    ) -> ReviewSessionOut:
+        """Re-run analysis under a new scenario, create revision, and reset to draft."""
+        store = get_review_store(request)
+        session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
+        if (payload.invoice_id is None) != (payload.delay_days is None):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cần truyền đủ cả invoice_id và delay_days khi đổi kịch bản.",
+            )
+        scenario_tuple = (
+            (payload.invoice_id.strip(), payload.delay_days)
+            if payload.invoice_id and payload.delay_days is not None
+            else None
+        )
+        scenario_meta = (
+            {"invoice_id": scenario_tuple[0], "delay_days": scenario_tuple[1]}
+            if scenario_tuple is not None
+            else None
+        )
+        try:
+            analysis = engine.analyze(session.sme_id, scenario=scenario_tuple)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        default_reason = (
+            f"Đổi kịch bản stress {scenario_meta['invoice_id']} "
+            f"chậm {scenario_meta['delay_days']} ngày"
+            if scenario_meta
+            else "Khôi phục kịch bản baseline"
+        )
+        return store.act(
+            session_id.strip(),
+            "scenario_change",
+            payload.actor,
+            reason=payload.reason or default_reason,
+            expected_sme_id=sme_id,
+            analysis_payload=analysis.model_dump(mode="json"),
+            scenario=scenario_meta,
         )
 
     @application.post(
@@ -602,11 +949,18 @@ def create_app(
         tags=["review"],
     )
     def return_review_session(
-        session_id: str, payload: ReviewActionRequest, request: Request
+        session_id: str,
+        payload: ReviewActionRequest,
+        request: Request,
+        sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
         """Return the session to draft with a mandatory reason."""
         return get_review_store(request).act(
-            session_id.strip(), "return", payload.actor, payload.reason
+            session_id.strip(),
+            "return",
+            payload.actor,
+            payload.reason,
+            expected_sme_id=sme_id,
         )
 
     @application.post(
@@ -615,11 +969,22 @@ def create_app(
         tags=["review"],
     )
     def approve_review_session(
-        session_id: str, payload: ReviewActionRequest, request: Request
+        session_id: str,
+        payload: ReviewActionRequest,
+        request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
-        """RM approves the current revision."""
-        return get_review_store(request).act(
-            session_id.strip(), "approve", payload.actor, payload.reason
+        """RM approves the current revision after verifying active consent."""
+        store = get_review_store(request)
+        session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
+        return store.act(
+            session_id.strip(),
+            "approve",
+            payload.actor,
+            payload.reason,
+            expected_sme_id=sme_id,
         )
 
     @application.post(
@@ -628,11 +993,52 @@ def create_app(
         tags=["review"],
     )
     def publish_review_session(
-        session_id: str, payload: ReviewActionRequest, request: Request
+        session_id: str,
+        payload: ReviewActionRequest,
+        request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
-        """Publish to the SME; only an approved revision can be published."""
-        return get_review_store(request).act(
-            session_id.strip(), "publish", payload.actor, payload.reason
+        """Publish to the SME; only an approved revision with active consent can publish."""
+        store = get_review_store(request)
+        session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
+        return store.act(
+            session_id.strip(),
+            "publish",
+            payload.actor,
+            payload.reason,
+            expected_sme_id=sme_id,
+        )
+
+    @application.get(
+        "/api/v1/review/sessions/{session_id}/customer-advisory",
+        response_model=CustomerAdvisoryOut,
+        tags=["review"],
+    )
+    def get_customer_advisory(
+        session_id: str,
+        request: Request,
+        resolved_db: Annotated[Path, Depends(get_db_path)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        sme_id: Annotated[str | None, Query()] = None,
+    ) -> CustomerAdvisoryOut:
+        """Export the customer-facing advisory strictly from an approved/published revision."""
+        store = get_review_store(request)
+        session, rev_id, rev_no, note, rev_payload = store.get_approved_revision_for_export(
+            session_id.strip(), expected_sme_id=sme_id
+        )
+        consent_ids = _collect_consent_ids(
+            active_store, session.sme_id, ("core_banking", "cic", "e_invoice")
+        )
+        return _build_customer_advisory(
+            session=session,
+            revision_id=rev_id,
+            revision_no=rev_no,
+            note=note,
+            payload=rev_payload,
+            consent_ids=consent_ids,
+            resolved_db=resolved_db,
         )
 
     return application

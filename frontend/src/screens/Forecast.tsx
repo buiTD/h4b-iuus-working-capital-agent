@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, fmtVnd, CashflowForecast } from "../api";
+import DecisionBanner from "../components/DecisionBanner";
 
 function Chart({ flow }: { flow: CashflowForecast }) {
   const W = 860;
@@ -75,6 +76,7 @@ export default function Forecast({ smeId }: { smeId: string }) {
       {error && <p className="error">{error}</p>}
       {flow && (
         <>
+          {flow.decision_branch && <DecisionBanner branch={flow.decision_branch} />}
           <div className="card-row">
             <div className="card">
               <h3>Nhu cầu 13 tuần đầu</h3>
@@ -93,6 +95,20 @@ export default function Forecast({ smeId }: { smeId: string }) {
             <div className="card">
               <h3>Tuần âm đầu tiên</h3>
               <p className="big">{flow.first_negative_week ?? "Không có"}</p>
+            </div>
+            <div className="card">
+              <h3>Tuần thủng buffer</h3>
+              <p className="big">
+                {flow.buffer_breach_weeks.length > 0
+                  ? `${flow.buffer_breach_weeks.length} tuần`
+                  : "Không có"}
+              </p>
+              {flow.buffer_breach_weeks.length > 0 && (
+                <p>
+                  {flow.buffer_breach_weeks.slice(0, 8).join(", ")}
+                  {flow.buffer_breach_weeks.length > 8 && "…"}
+                </p>
+              )}
             </div>
           </div>
           <Chart flow={flow} />

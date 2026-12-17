@@ -9,12 +9,16 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
+from app.cashflow.data_controls import compute_data_controls
+from app.cashflow.decision_matrix import classify_decision_branch
 from app.cashflow.models import (
     CaseCashflowAnalysis,
     CashflowForecast,
+    ChecklistItem,
     ProductOptionEvaluation,
     RepaymentSource,
     ScenarioResult,
+    StructuralGate,
     WeeklyBalance,
 )
 from app.db import get_readonly_connection, parse_int
@@ -32,10 +36,28 @@ MILLION = Decimal(1_000_000)
 MIN_BUFFER_VND = Decimal(30_000_000)
 MIN_LOAN_AMOUNT_VND = 50_000_000
 # Dataset conditions from recommendation-logic.md (outside Appendix A / practice set):
-# (D11) sized amount >= 50M VND; (D12) days_used <= 1.5x tenor, -25 score if > 1.25x.
+# (D11) sized amount >= 50M VND; (D12) two-tier tenor control per BRD Section 8.5:
+# an unconditional (ready) plan requires days_used <= catalogue tenor; D12
+# (ineligible > 1.5x, -25 score > 1.25x) applies to conditional candidates only.
 TENOR_PENALTY_THRESHOLD = Decimal("1.25")
 TENOR_EXCLUSION_THRESHOLD = Decimal("1.5")
 TENOR_SCORE_PENALTY = 25
+COVERAGE_SHORTLIST = 0.70
+COVERAGE_PARTIAL = 0.45
+EBITDA_CORROBORATION_MONTHS = 6
+BANK_RETRIEVED_DOCS = {"sao_ke", "uy_quyen_cic"}
+CUSTOMER_SUPPLIED_DOCS = {"dk_kd", "dk_hkd", "to_khai_thue", "bctc"}
+# Limit / overdraft / working-capital cashflow products: per recommendation-logic,
+# days_used is measured to the week the baseline balance recovers above buffer.
+CASHFLOW_BASED_SOURCES = {
+    "han_muc_hien_huu",
+    "tsbd_cung",
+    "tin_chap",
+    "tin_chap_co_dieu_kien",
+    "hang_ton_hoac_tsbd",
+}
+# E-invoice overdraft: repaid from named invoice collections, not buffer recovery.
+SOURCE_DATED_OVERRIDES = {"P-VPB-OD-HDDT"}
 
 
 def _rounded(value: Decimal, unit: Decimal, method: Any = ROUND_HALF_UP) -> int:
@@ -110,6 +132,9 @@ class CashflowAnalysisEngine:
             else:
                 gaps.append([row.week])
 
+        buffer_breach = [row.week for row in series if row.balance_vnd < buffer]
+        recovers_after_13w = all(row.balance_vnd >= buffer for row in series[13:])
+
         return CashflowForecast(
             sme_id=case.sme_id,
             opening_balance_vnd=opening,
@@ -133,6 +158,8 @@ class CashflowAnalysisEngine:
                 MILLION,
                 ROUND_CEILING,
             ),
+            buffer_breach_weeks=buffer_breach,
+            recovers_above_buffer_after_13w=recovers_after_13w,
             provenance=Provenance(
                 source_system="reference_cash_position_engine",
                 source_tables=["working_capital_cases", "weekly_cashflow_forecast"],
@@ -140,6 +167,39 @@ class CashflowAnalysisEngine:
                 query_sme_id=case.sme_id,
             ),
         )
+
+    def forecast_with_branch(self, sme_id: str) -> CashflowForecast:
+        """Forecast plus the BR-02 decision-matrix branch for the Decision Banner."""
+        flow = self.forecast(sme_id)
+        flow.decision_branch = classify_decision_branch(
+            flow, structural_gate_met=self._structural_confirmed(sme_id, flow)
+        )
+        return flow
+
+    def _structural_confirmed(self, sme_id: str, flow: CashflowForecast) -> bool:
+        """Unified structural gate (8.2): margin breach + need > opex + EBITDA trend."""
+        with get_readonly_connection(self._db_path) as conn:
+            row = conn.execute(
+                "SELECT loi_nhuan_gop_pct, chi_phi_van_hanh_tren_doanh_thu, "
+                "chi_phi_van_hanh_thang_vnd FROM working_capital_cases WHERE sme_id = ?",
+                (sme_id,),
+            ).fetchone()
+            try:
+                loss_months = conn.execute(
+                    "SELECT COUNT(*) FROM monthly_financials WHERE sme_id = ? "
+                    "AND CAST(ebitda_vnd AS INTEGER) < 0",
+                    (sme_id,),
+                ).fetchone()[0]
+            except sqlite3.OperationalError:
+                loss_months = 0
+        if row is None:
+            return False
+        delta = Decimal(str(row["loi_nhuan_gop_pct"] or "0")) - Decimal(
+            str(row["chi_phi_van_hanh_tren_doanh_thu"] or "0")
+        )
+        opex = Decimal(str(row["chi_phi_van_hanh_thang_vnd"] or "0"))
+        gate_met = delta < Decimal("-0.005") and Decimal(flow.funding_need_26w_vnd) > opex
+        return gate_met and int(loss_months) >= EBITDA_CORROBORATION_MONTHS
 
     def analyze(self, sme_id: str, scenario: tuple[str, int] | None = None) -> CaseCashflowAnalysis:
         """Run full analysis: forecast, stress scenario, option sizing, and VPBank alternative."""
@@ -150,13 +210,27 @@ class CashflowAnalysisEngine:
             ar = self._load_rows(conn, "accounts_receivable", case.sme_id)
             ap = self._load_rows(conn, "accounts_payable", case.sme_id)
             orders = self._load_rows(conn, "sales_orders", case.sme_id)
-            missing = [
-                str(r["ten_ho_so"])
-                for r in conn.execute(
-                    "SELECT ten_ho_so FROM credit_file_items WHERE sme_id = ? AND trang_thai = ?",
-                    (case.sme_id, "thieu"),
-                ).fetchall()
+            checklist_rows = conn.execute(
+                "SELECT ma_ho_so, ten_ho_so, trang_thai FROM credit_file_items WHERE sme_id = ?",
+                (case.sme_id,),
+            ).fetchall()
+            checklist = [
+                ChecklistItem(
+                    ma_ho_so=str(r["ma_ho_so"]),
+                    ten_ho_so=str(r["ten_ho_so"]),
+                    trang_thai=str(r["trang_thai"]),
+                    source=(
+                        "bank_retrieved"
+                        if str(r["ma_ho_so"]) in BANK_RETRIEVED_DOCS
+                        else "customer_supplied"
+                        if str(r["ma_ho_so"]) in CUSTOMER_SUPPLIED_DOCS
+                        else "unknown"
+                    ),
+                    missing=str(r["trang_thai"]) == "thieu",
+                )
+                for r in checklist_rows
             ]
+            missing = [item.ten_ho_so for item in checklist if item.missing]
             pnl = self._load_rows(conn, "monthly_financials", case.sme_id)
             pricing_rows = {
                 str(r["ma_san_pham"]): r
@@ -190,6 +264,7 @@ class CashflowAnalysisEngine:
                 dict(r, ngay_thu_du_kien=revised) if str(r["invoice_id"]) == invoice_id else r
                 for r in ar
             ]
+            horizon_exceeded = revised > str(weekly[-1]["ngay_ket_thuc"])
             scenario_info = ScenarioResult(
                 invoice_id=invoice_id,
                 delay_days=days,
@@ -197,6 +272,7 @@ class CashflowAnalysisEngine:
                 revised_date=revised,
                 base_lowest_balance_vnd=baseline.lowest_balance_vnd,
                 base_funding_need_vnd=baseline.funding_need_26w_vnd,
+                horizon_exceeded=horizon_exceeded,
             )
 
         flow = self.forecast(case.sme_id, weekly_override=weekly) if scenario else baseline
@@ -220,15 +296,59 @@ class CashflowAnalysisEngine:
         )
         loss_months = sum(1 for r in pnl if Decimal(str(r["ebitda_vnd"] or "0")) < 0)
 
+        margin_condition = gross_delta < Decimal("-0.005")
+        need_exceeds = Decimal(flow.funding_need_26w_vnd) > opex
+        gate_met = margin_condition and need_exceeds
+        corroborates = loss_months >= EBITDA_CORROBORATION_MONTHS
+        conflict = gate_met != corroborates
+        structural_confirmed = gate_met and corroborates
+        if structural_confirmed:
+            gate_note = (
+                f"Biên gộp trừ chi phí vận hành/doanh thu = {float(gross_delta * 100):.2f}% "
+                f"và EBITDA âm {loss_months}/12 tháng: lỗ vận hành cơ cấu được xác nhận."
+            )
+        elif gate_met and not corroborates:
+            gate_note = (
+                f"Biên gộp cho thấy lỗ cơ cấu ({float(gross_delta * 100):.2f}%) nhưng EBITDA "
+                f"chỉ âm {loss_months}/12 tháng: bằng chứng mâu thuẫn, cần RM xem xét "
+                "thay vì tự động phê chuẩn hoặc từ chối khoản vay."
+            )
+        else:
+            gate_note = (
+                f"Biên gộp không vi phạm ngưỡng lỗ cơ cấu nhưng EBITDA âm "
+                f"{loss_months}/12 tháng: theo dõi xu hướng, cần RM xác nhận trước khi tư vấn."
+            )
+        structural_gate = StructuralGate(
+            margin_condition_met=margin_condition,
+            need_exceeds_opex=need_exceeds,
+            gate_met=gate_met,
+            ebitda_negative_months=loss_months,
+            ebitda_corroborates=corroborates,
+            conflict=conflict,
+            rm_review_required=conflict,
+            note=gate_note,
+        )
+
         decision = "defer_and_restructure"
         if flow.funding_need_26w_vnd <= 0:
             decision = "no_action"
         elif not flow.first_negative_week:
             decision = "monitor_buffer"
-        elif gross_delta < Decimal("-0.005") and flow.funding_need_26w_vnd > opex:
+        elif structural_confirmed:
             decision = "do_not_borrow_structural"
         elif top and top.ready:
             decision = "conditional_financing"
+        elif not eligible:
+            decision = "no_feasible_credit"
+        else:
+            best_coverage = max((o.coverage_ratio for o in eligible), default=0.0)
+            if best_coverage < COVERAGE_PARTIAL:
+                decision = "no_feasible_credit"
+            elif best_coverage < COVERAGE_SHORTLIST:
+                decision = "partial_financing"
+
+        branch = classify_decision_branch(flow, structural_gate_met=structural_confirmed)
+        data_controls = compute_data_controls(self._db_path, case.sme_id)
 
         vpb = [o for o in evaluations if o.nha_cung_cap == "VPBank"]
         alternative: ProductOptionEvaluation | None = None
@@ -254,6 +374,10 @@ class CashflowAnalysisEngine:
             missing_credit_docs=missing,
             stress_candidates=self._stress_candidates(ar, weekly),
             scenario=scenario_info,
+            decision_branch=branch,
+            structural_gate=structural_gate,
+            data_controls=data_controls,
+            checklist=checklist,
         )
 
     def _evaluate_option(
@@ -320,20 +444,46 @@ class CashflowAnalysisEngine:
         cost: int | None = None
         annual: Decimal | None = None
         days_used: int | None = None
+        repay_feasible = False
 
-        for item in repayment_sources(ar, orders, product.nguon_tai_san):
-            receipt = date.fromisoformat(item.expected_date)
-            days = max(7, (receipt - draw).days)
-            if receipt < draw or days > tenor:
-                continue
-            sources.append(item)
-            source_total += item.amount_vnd
-            due = draw + timedelta(days=days)
-            rate, fee = _price_loan(case, case_extra, product, pricing, amount, days)
-            post_pay = [w.balance_vnd for w in flow.weeks if w.end >= due.isoformat()]
-            if source_total >= amount + fee and post_pay and min(post_pay) >= fee:
-                payoff, cost, annual, days_used = due, fee, rate, days
-                break
+        if (
+            product.nguon_tai_san in CASHFLOW_BASED_SOURCES
+            and product.ma_san_pham not in SOURCE_DATED_OVERRIDES
+        ):
+            recovery = next(
+                (
+                    w
+                    for w in flow.weeks
+                    if w.end >= draw.isoformat() and w.balance_vnd >= flow.safety_buffer_vnd
+                ),
+                None,
+            )
+            if recovery is not None:
+                payoff = date.fromisoformat(recovery.end)
+                days_used = max(7, (payoff - draw).days)
+                annual, cost = _price_loan(case, case_extra, product, pricing, amount, days_used)
+                post_pay = [w.balance_vnd for w in flow.weeks if w.end >= payoff.isoformat()]
+                repay_feasible = bool(post_pay) and min(post_pay) >= cost
+                sources = [
+                    s
+                    for s in repayment_sources(ar, orders, product.nguon_tai_san)
+                    if date.fromisoformat(s.expected_date) >= draw
+                ][:3]
+        else:
+            for item in repayment_sources(ar, orders, product.nguon_tai_san):
+                receipt = date.fromisoformat(item.expected_date)
+                days = max(7, (receipt - draw).days)
+                if receipt < draw:
+                    continue
+                sources.append(item)
+                source_total += item.amount_vnd
+                due = draw + timedelta(days=days)
+                rate, fee = _price_loan(case, case_extra, product, pricing, amount, days)
+                post_pay = [w.balance_vnd for w in flow.weeks if w.end >= due.isoformat()]
+                if source_total >= amount + fee and post_pay and min(post_pay) >= fee:
+                    payoff, cost, annual, days_used = due, fee, rate, days
+                    repay_feasible = True
+                    break
 
         if days_used is not None and days_used > TENOR_EXCLUSION_THRESHOLD * tenor:
             row.eligible = False
@@ -344,25 +494,72 @@ class CashflowAnalysisEngine:
             row.risk_note = "Kỳ hạn sản phẩm không phù hợp với chu kỳ thu tiền"
             return row
 
+        beyond_tenor = days_used is not None and tenor > 0 and days_used > tenor
         timely = earliest <= deadline
         residual = max(0, flow.factual_deficit_vnd - amount)
-        ready = timely and residual == 0 and payoff is not None
+        coverage = round(amount / flow.funding_need_26w_vnd, 4)
+        coverage_band = (
+            "shortlist"
+            if coverage >= COVERAGE_SHORTLIST
+            else "partial"
+            if coverage >= COVERAGE_PARTIAL
+            else "insufficient"
+        )
+        ready = (
+            timely
+            and residual == 0
+            and payoff is not None
+            and repay_feasible
+            and coverage >= COVERAGE_SHORTLIST
+            and not beyond_tenor
+        )
         est_days = min(90, tenor)
         est_annual, est_cost = _price_loan(case, case_extra, product, pricing, amount, est_days)
+
+        breach_after_payoff = False
+        recovers_26 = True
+        if payoff is not None and cost is not None:
+            adjusted = []
+            for w in flow.weeks:
+                bal = w.balance_vnd
+                if w.end >= draw.isoformat():
+                    bal += amount
+                if w.end >= payoff.isoformat():
+                    bal -= amount + cost
+                adjusted.append(bal)
+            post_payoff = [
+                bal
+                for w, bal in zip(flow.weeks, adjusted, strict=True)
+                if w.end >= payoff.isoformat()
+            ]
+            breach_after_payoff = any(b < flow.safety_buffer_vnd for b in post_payoff)
+            recovers_26 = bool(adjusted) and adjusted[-1] >= flow.safety_buffer_vnd
+            if breach_after_payoff and not recovers_26:
+                ready = False
 
         if payoff is None:
             sources = sources[:3]
             risk = "Thiếu nguồn hoặc số dư trả nợ sau tất toán"
+        elif beyond_tenor:
+            risk = (
+                "Nguồn trả nợ đến sau kỳ hạn catalogue; chỉ xếp hạng có điều kiện, "
+                "không khuyến nghị vô điều kiện (D12)"
+            )
         elif not timely:
             risk = "Giải ngân trễ"
         elif residual:
             risk = "Chưa phủ đủ đáy thiếu hụt"
+        elif breach_after_payoff and not recovers_26:
+            risk = "Thủng buffer sau tất toán và không phục hồi; cần RM xem xét giảm thiểu"
+        elif breach_after_payoff:
+            risk = "Có tuần thủng buffer sau tất toán nhưng phục hồi trước tuần 26; cần theo dõi"
         else:
             risk = "Cần xác minh lịch thu và chứng từ trước khi tư vấn"
 
         row.amount_vnd = amount
         row.residual_deficit_vnd = residual
-        row.coverage_ratio = round(amount / flow.funding_need_26w_vnd, 4)
+        row.coverage_ratio = coverage
+        row.coverage_band = coverage_band
         row.earliest_disbursement_date = earliest.isoformat()
         row.draw_date = draw.isoformat()
         row.deadline_date = deadline.isoformat()
@@ -374,6 +571,9 @@ class CashflowAnalysisEngine:
         row.repayment_sources = sources
         row.ready = ready
         row.risk_note = risk
+        row.beyond_catalogue_tenor = beyond_tenor
+        row.buffer_breach_after_payoff = breach_after_payoff
+        row.buffer_recovers_by_week26 = recovers_26
         if est_annual is not None and row.annual_rate is None:
             row.annual_rate = float(est_annual)
         row.score = _score_option(

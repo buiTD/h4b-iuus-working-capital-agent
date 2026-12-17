@@ -13,6 +13,7 @@ from app.cashflow.engine import CashflowAnalysisEngine
 from app.config import AS_OF_DATE
 from app.db import get_readonly_connection, parse_int
 from app.diagnosis.models import DiagnosisFinding, DiagnosisReport, NonCreditLever
+from app.diagnosis.pain_codes import assign_pain_codes
 from app.mocks.models import Provenance
 
 OUTFLOW_SPIKE_FACTOR = 1.5
@@ -174,11 +175,13 @@ class DiagnosisEngine:
             findings.append(
                 DiagnosisFinding(
                     code="rut_von_chu",
-                    severity="warning",
-                    title="Chủ doanh nghiệp rút vốn",
+                    severity="info",
+                    title="Bút toán rút vốn chủ (kỹ thuật)",
                     detail=(
-                        f"Phát hiện {parse_int(overdue_txn_stats[1])} giao dịch rút vốn chủ, "
-                        f"tổng {withdrawn:,} VND làm suy giảm thanh khoản."
+                        f"Phát hiện {parse_int(overdue_txn_stats[1])} bút toán rút vốn chủ, "
+                        f"tổng {withdrawn:,} VND. Đây là khoản bù trừ kỹ thuật (balancing) "
+                        "của bộ dữ liệu: được tách khỏi chẩn đoán chi phí vận hành và "
+                        "không tính là nguyên nhân gây thiếu tiền."
                     ),
                     amount_vnd=withdrawn,
                     evidence={"table": "bank_transactions", "loai": "rut_von_chu"},
@@ -201,6 +204,23 @@ class DiagnosisEngine:
 
         levers = self._propose_levers(ar, ap, flow.funding_need_26w_vnd)
 
+        pain_codes, payroll_urgency, anchor_buyers = assign_pain_codes(
+            self._db_path, normalized, funding_need_26w_vnd=flow.funding_need_26w_vnd
+        )
+        if anchor_buyers > 0:
+            findings.append(
+                DiagnosisFinding(
+                    code="anchor_buyer",
+                    severity="info",
+                    title="Có anchor buyer",
+                    detail=(
+                        f"{anchor_buyers} khách hàng là anchor buyer: mở khả năng "
+                        "bao thanh toán hoặc tài trợ chuỗi cung ứng (SCF) qua bên mua."
+                    ),
+                    evidence={"table": "customers", "la_anchor": 1},
+                )
+            )
+
         return DiagnosisReport(
             sme_id=normalized,
             funding_need_13w_vnd=flow.funding_need_13w_vnd,
@@ -209,6 +229,9 @@ class DiagnosisEngine:
             safety_buffer_vnd=flow.safety_buffer_vnd,
             findings=findings,
             levers=levers,
+            pain_codes=pain_codes,
+            payroll_urgency=payroll_urgency,
+            anchor_buyers=anchor_buyers,
             provenance=Provenance(
                 source_system="diagnosis_engine",
                 source_tables=[

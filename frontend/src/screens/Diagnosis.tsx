@@ -60,6 +60,24 @@ export default function Diagnosis({ smeId }: { smeId: string }) {
               <h3>Nhu cầu vốn hiện tại (26 tuần)</h3>
               <p className="big">{fmtVnd(report.funding_need_26w_vnd)}</p>
             </div>
+            {report.payroll_urgency && (
+              <div className={`card ${report.payroll_urgency.urgent ? "highlight" : ""}`}>
+                <h3>Lương sắp đến hạn</h3>
+                <p className="big">{report.payroll_urgency.days_until} ngày</p>
+                <p>
+                  Trả lương {fmtVnd(report.payroll_urgency.amount_vnd)} vào{" "}
+                  {report.payroll_urgency.payroll_date}
+                  {report.payroll_urgency.urgent && " — KHẨN (≤4 ngày, không tự xoay được)"}
+                </p>
+              </div>
+            )}
+            {report.anchor_buyers > 0 && (
+              <div className="card">
+                <h3>Anchor buyer</h3>
+                <p className="big">{report.anchor_buyers}</p>
+                <p>Mở khả năng bao thanh toán / tài trợ chuỗi (SCF)</p>
+              </div>
+            )}
             {optimized && (
               <div className="card highlight">
                 <h3>Sau tối ưu phi tín dụng</h3>
@@ -68,6 +86,27 @@ export default function Diagnosis({ smeId }: { smeId: string }) {
               </div>
             )}
           </div>
+          <h3>Nhãn nguyên nhân chuẩn P01–P16</h3>
+          <div className="pain-grid">
+            {report.pain_codes.map((p) => (
+              <span
+                key={p.code}
+                className={`pain-chip ${p.matched ? p.severity : "off"}`}
+                title={p.matched ? `${p.name} — ${p.detail}` : p.name}
+              >
+                {p.code}
+              </span>
+            ))}
+          </div>
+          <ul className="mono-list">
+            {report.pain_codes
+              .filter((p) => p.matched && p.detail)
+              .map((p) => (
+                <li key={p.code}>
+                  [{p.code}] {p.name}: {p.detail}
+                </li>
+              ))}
+          </ul>
           <h3>Nguyên nhân phát hiện</h3>
           <ul className="findings">
             {report.findings.map((f) => (

@@ -10,6 +10,48 @@ export interface WeeklyBalance {
   balance_vnd: number;
 }
 
+export interface DecisionBranch {
+  branch: "1" | "2" | "3" | "4a" | "4b";
+  name: string;
+  condition: string;
+  action: string;
+  tenor_guidance: string;
+  tenor_band_days: [number, number] | null;
+  monitoring_only: boolean;
+  subgroup: "" | "recover_slowly" | "dip_deeper";
+}
+
+export interface StructuralGate {
+  margin_condition_met: boolean;
+  need_exceeds_opex: boolean;
+  gate_met: boolean;
+  ebitda_negative_months: number;
+  ebitda_corroborates: boolean;
+  conflict: boolean;
+  rm_review_required: boolean;
+  note: string;
+}
+
+export interface ChecklistItem {
+  ma_ho_so: string;
+  ten_ho_so: string;
+  trang_thai: string;
+  source: "bank_retrieved" | "customer_supplied" | "unknown";
+  missing: boolean;
+}
+
+export interface DataControlSummary {
+  usd_accounts_excluded: number;
+  vnd_accounts_reconciled: number;
+  vnd_accounts_unreconciled: string[];
+  rut_von_chu_entries: number;
+  rut_von_chu_total_vnd: number;
+  missing_critical_payment_date: boolean;
+  missing_harvest_date: boolean;
+  overdue_ar_count: number;
+  overdue_ap_count: number;
+}
+
 export interface CashflowForecast {
   sme_id: string;
   opening_balance_vnd: number;
@@ -22,6 +64,9 @@ export interface CashflowForecast {
   factual_deficit_vnd: number;
   funding_need_13w_vnd: number;
   funding_need_26w_vnd: number;
+  buffer_breach_weeks: number[];
+  recovers_above_buffer_after_13w: boolean;
+  decision_branch?: DecisionBranch | null;
 }
 
 export interface RepaymentSource {
@@ -56,6 +101,10 @@ export interface ProductOption {
   score: number;
   reason_gap: string;
   risk_note: string;
+  coverage_band: "shortlist" | "partial" | "insufficient" | "none";
+  beyond_catalogue_tenor: boolean;
+  buffer_breach_after_payoff: boolean;
+  buffer_recovers_by_week26: boolean;
 }
 
 export interface Analysis {
@@ -80,7 +129,12 @@ export interface Analysis {
     delay_days: number;
     original_date: string;
     revised_date: string;
+    horizon_exceeded?: boolean;
   } | null;
+  decision_branch?: DecisionBranch | null;
+  structural_gate?: StructuralGate | null;
+  data_controls?: DataControlSummary | null;
+  checklist?: ChecklistItem[];
   disclaimer: string;
 }
 
@@ -106,6 +160,21 @@ export interface Lever {
   };
 }
 
+export interface PainCode {
+  code: string;
+  name: string;
+  matched: boolean;
+  severity: "info" | "warning" | "critical";
+  detail: string;
+}
+
+export interface PayrollUrgency {
+  payroll_date: string;
+  days_until: number;
+  amount_vnd: number;
+  urgent: boolean;
+}
+
 export interface DiagnosisReport {
   sme_id: string;
   funding_need_13w_vnd: number;
@@ -114,6 +183,9 @@ export interface DiagnosisReport {
   safety_buffer_vnd: number;
   findings: Finding[];
   levers: Lever[];
+  pain_codes: PainCode[];
+  payroll_urgency: PayrollUrgency | null;
+  anchor_buyers: number;
 }
 
 export interface OptimizeResponse {
@@ -131,6 +203,39 @@ export interface Adjustment {
   suggested_product: string | null;
 }
 
+export interface StressComparison {
+  baseline_lowest_balance_vnd: number;
+  stressed_lowest_balance_vnd: number;
+  lowest_balance_delta_vnd: number;
+  baseline_lowest_week: number;
+  stressed_lowest_week: number;
+  baseline_first_negative_week: number | null;
+  stressed_first_negative_week: number | null;
+  baseline_funding_need_13w_vnd: number;
+  stressed_funding_need_13w_vnd: number;
+  funding_need_13w_delta_vnd: number;
+  baseline_funding_need_26w_vnd: number;
+  stressed_funding_need_26w_vnd: number;
+  funding_need_26w_delta_vnd: number;
+  baseline_top_product: string | null;
+  stressed_top_product: string | null;
+  baseline_top_amount_vnd: number | null;
+  stressed_top_amount_vnd: number | null;
+  baseline_repayment_total_vnd: number;
+  stressed_repayment_total_vnd: number;
+  repayment_total_delta_vnd: number;
+}
+
+export interface AffectedRepaymentSource {
+  record_id: string;
+  kind: "accounts_receivable" | "sales_orders";
+  original_date: string;
+  revised_date: string | null;
+  amount_vnd: number;
+  impact: "delayed" | "dropped" | "retained" | "added";
+  detail: string;
+}
+
 export interface StressResult {
   scenario: {
     invoice_id: string;
@@ -139,18 +244,72 @@ export interface StressResult {
     revised_date: string;
     base_lowest_balance_vnd: number;
     base_funding_need_vnd: number;
+    horizon_exceeded?: boolean;
   };
   baseline_decision: string;
   stressed_decision: string;
   repayment_broken: boolean;
+  risk_increased: boolean;
+  mapping_status?: "verified" | "horizon_exceeded";
+  comparison: StressComparison | null;
+  affected_repayment_sources: AffectedRepaymentSource[];
+  non_credit_alternatives: Lever[];
   adjustments: Adjustment[];
   stressed_analysis: Analysis;
+}
+
+export interface StressPresetResult {
+  sme_id: string;
+  invoice_id: string;
+  presets: number[];
+  results: StressResult[];
+}
+
+export interface ManualFallbackOption {
+  reason: string;
+  endpoint: string;
+  suggested_invoice_id: string | null;
+  suggested_delay_days: number;
+  candidate_invoice_ids: string[];
+}
+
+export interface SuggestedScenario {
+  label: string;
+  prompt: string;
+  invoice_id: string;
+  delay_days: number;
+  amount_vnd: number;
+  expected_date: string;
+}
+
+export interface ScenarioTrace {
+  trace_id: string;
+  sme_id: string;
+  question_masked: string;
+  mode: string;
+  status: string;
+  model_name: string;
+  action: string;
+  parsed_invoice_id: string | null;
+  parsed_delay_days: number | null;
+  repayment_broken: boolean | null;
+  risk_increased: boolean | null;
+  error_detail: string | null;
+  latency_ms: number;
+  created_at: string;
 }
 
 export interface ChatResponse {
   action: string;
   reply: string;
   llm_used: boolean;
+  trace_id?: string | null;
+  trace_mode?: string;
+  trace_status?: string;
+  timed_out?: boolean;
+  manual_fallback?: ManualFallbackOption | null;
+  stress_result?: StressResult | null;
+  diagnosis?: DiagnosisReport | null;
 }
 
 export interface CreditFile {
@@ -173,12 +332,44 @@ export interface ReviewSession {
   sme_id: string;
   status: "draft" | "in_review" | "returned" | "approved" | "published";
   current_revision: number;
+  approved_revision: number | null;
   published_revision: number | null;
   audit_trail: AuditEntry[];
   current_payload: {
     analysis?: { top_option?: ProductOption | null; decision?: string };
     overrides?: { amount_vnd?: number; ma_san_pham?: string };
+    scenario?: { invoice_id: string; delay_days: number } | null;
   };
+}
+
+export interface CustomerAdvisory {
+  session_id: string;
+  sme_id: string;
+  status: "approved" | "published";
+  exported_revision_no: number;
+  revision_id: string;
+  approved_by: string;
+  approved_at: string;
+  published_by: string | null;
+  published_at: string | null;
+  decision: string;
+  funding_need_13w_vnd: number;
+  funding_need_26w_vnd: number;
+  factual_deficit_vnd: number;
+  safety_buffer_vnd: number;
+  recommended_product: (ProductOption & { original_amount_vnd?: number | null }) | null;
+  repayment_sources: {
+    record_id: string;
+    due_date: string;
+    amount_vnd: number;
+    kind: string;
+  }[];
+  vpbank_alternative: ProductOption | null;
+  scenario_applied: { invoice_id: string; delay_days: number } | null;
+  rm_note: string;
+  missing_documents: string[];
+  available_documents: string[];
+  disclaimer: string;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -224,11 +415,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ invoice_id: invoiceId, delay_days: delayDays }),
     }),
+  stressPresets: (smeId: string, invoiceId?: string) =>
+    request<StressPresetResult>(
+      `/api/v1/stress-test/${smeId}/presets${invoiceId ? `?invoice_id=${encodeURIComponent(invoiceId)}` : ""}`,
+      { method: "POST" },
+    ),
   chat: (smeId: string, message: string) =>
     request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
       method: "POST",
       body: JSON.stringify({ message }),
     }),
+  suggestedScenarios: (smeId: string) =>
+    request<SuggestedScenario[]>(`/api/v1/advisory/${smeId}/suggested-scenarios`),
+  advisoryTraces: (smeId: string, limit = 10) =>
+    request<ScenarioTrace[]>(`/api/v1/advisory/${smeId}/traces?limit=${limit}`),
   creditFile: (smeId: string, product: string) =>
     request<CreditFile>(`/api/v1/credit-file/${smeId}/${product}`),
   createSession: (smeId: string, actor: string) =>
@@ -236,29 +436,72 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sme_id: smeId, created_by: actor }),
     }),
-  getSession: (sessionId: string) =>
-    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}`),
-  act: (sessionId: string, action: string, actor: string, reason = "") =>
-    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/${action}`, {
-      method: "POST",
-      body: JSON.stringify({ actor, reason }),
-    }),
+  listSessions: (smeId: string) =>
+    request<ReviewSession[]>(`/api/v1/review/sessions?sme_id=${encodeURIComponent(smeId)}`),
+  getSession: (sessionId: string, smeId?: string) =>
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}${smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""}`,
+    ),
+  act: (sessionId: string, action: string, actor: string, reason = "", smeId?: string) =>
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}/${action}${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+      {
+        method: "POST",
+        body: JSON.stringify({ actor, reason }),
+      },
+    ),
   editSession: (
     sessionId: string,
     actor: string,
     note: string,
     amountVnd: number | null,
     maSanPham: string | null,
+    smeId?: string,
   ) =>
-    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/edit`, {
-      method: "POST",
-      body: JSON.stringify({
-        actor,
-        note,
-        amount_vnd: amountVnd,
-        ma_san_pham: maSanPham,
-      }),
-    }),
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}/edit${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          actor,
+          note,
+          amount_vnd: amountVnd,
+          ma_san_pham: maSanPham,
+        }),
+      },
+    ),
+  changeScenario: (
+    sessionId: string,
+    actor: string,
+    invoiceId: string | null,
+    delayDays: number | null,
+    reason: string,
+    smeId?: string,
+  ) =>
+    request<ReviewSession>(
+      `/api/v1/review/sessions/${sessionId}/scenario${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          actor,
+          invoice_id: invoiceId,
+          delay_days: delayDays,
+          reason,
+        }),
+      },
+    ),
+  getCustomerAdvisory: (sessionId: string, smeId?: string) =>
+    request<CustomerAdvisory>(
+      `/api/v1/review/sessions/${sessionId}/customer-advisory${
+        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
+      }`,
+    ),
 };
 
 export function fmtVnd(value: number | null | undefined): string {

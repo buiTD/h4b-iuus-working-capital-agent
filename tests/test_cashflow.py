@@ -79,13 +79,18 @@ def test_analyze_ranks_options_with_traceable_repayment_sources(synthetic_db_pat
     assert result.decision == "conditional_financing"
     assert result.top_option is not None
     assert result.top_option.ready is True
-    assert result.top_option.ma_san_pham == "P-EXIST"
-    assert result.top_option.amount_vnd == 200_000_000
+    assert result.top_option.ma_san_pham == "P-VPB-REV"
+    assert result.top_option.amount_vnd == 368_000_000
+    assert result.top_option.coverage_band == "shortlist"
     assert result.top_option.repayment_sources
     assert all(s.record_id.startswith("AR-T-") for s in result.top_option.repayment_sources)
-    assert result.vpbank_alternative is not None
-    assert result.vpbank_alternative.ma_san_pham == "P-VPB-REV"
-    assert result.vpbank_alternative.amount_vnd == 368_000_000
+    # P-EXIST only covers 200m / 368m = 54% (< 70% shortlist): per BRD 8.5 it is a
+    # partial candidate and can no longer be the unconditional top recommendation.
+    p_exist = next(o for o in result.ranked_options if o.ma_san_pham == "P-EXIST")
+    assert p_exist.amount_vnd == 200_000_000
+    assert p_exist.coverage_band == "partial"
+    assert p_exist.ready is False
+    assert result.vpbank_alternative is None  # top is already a VPBank product
     assert result.scenario is None
 
 
