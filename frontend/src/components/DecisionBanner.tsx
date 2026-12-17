@@ -11,24 +11,31 @@ const BRANCH_STYLE: Record<string, string> = {
 export default function DecisionBanner({ branch }: { branch: DecisionBranch }) {
   return (
     <div className={`decision-banner ${BRANCH_STYLE[branch.branch] ?? ""}`}>
-      <h3>
-        Nhánh quyết định {branch.branch} — {branch.name}
-        {branch.monitoring_only && <span className="badge info">chỉ theo dõi</span>}
-        {branch.subgroup === "dip_deeper" && (
-          <span className="badge warn">tụt sâu nửa sau</span>
-        )}
-      </h3>
-      <p>
-        <strong>Điều kiện dữ liệu:</strong> {branch.condition}
-      </p>
-      <p>
-        <strong>Hành động bắt buộc:</strong> {branch.action}
-      </p>
-      <p>
-        <strong>Định hướng kỳ hạn:</strong> {branch.tenor_guidance}
-        {branch.tenor_band_days &&
-          ` (dải ${branch.tenor_band_days[0]}–${branch.tenor_band_days[1]} ngày)`}
-      </p>
+      <div className="decision-head">
+        <span className="branch-pill">Nhánh {branch.branch}</span>
+        <h3>{branch.name}</h3>
+        {branch.monitoring_only && <span className="badge info">Chỉ theo dõi</span>}
+        {branch.subgroup === "dip_deeper" && <span className="badge warn">Tụt sâu nửa sau</span>}
+        {branch.subgroup === "recover_slowly" && <span className="badge info">Phục hồi chậm</span>}
+      </div>
+      <dl className="decision-grid">
+        <div>
+          <dt>Điều kiện dữ liệu</dt>
+          <dd>{branch.condition}</dd>
+        </div>
+        <div>
+          <dt>Hành động bắt buộc</dt>
+          <dd>{branch.action}</dd>
+        </div>
+        <div>
+          <dt>Định hướng kỳ hạn</dt>
+          <dd>
+            {branch.tenor_guidance}
+            {branch.tenor_band_days &&
+              ` (dải ${branch.tenor_band_days[0]}–${branch.tenor_band_days[1]} ngày)`}
+          </dd>
+        </div>
+      </dl>
     </div>
   );
 }

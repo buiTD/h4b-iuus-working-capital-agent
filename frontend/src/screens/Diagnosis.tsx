@@ -1,31 +1,68 @@
-import { useState } from "react";
-import { api, fmtVnd, DiagnosisReport, OptimizeResponse } from "../api";
+import { useEffect, useState } from "react";
+import { api, fmtDate, DiagnosisReport, OptimizeResponse } from "../api";
+import { labelOf, SEVERITY } from "../labels";
+import {
+  EmptyState,
+  ErrorNotice,
+  LabelBadge,
+  Metric,
+  Money,
+  ScreenHeader,
+  Spinner,
+  useRequestGuard,
+} from "../components/ui";
 
-export default function Diagnosis({ smeId }: { smeId: string }) {
+interface Props {
+  smeId: string;
+  consented: boolean;
+  onGoConsent: () => void;
+}
+
+export default function Diagnosis({ smeId, consented, onGoConsent }: Props) {
   const [report, setReport] = useState<DiagnosisReport | null>(null);
   const [optimized, setOptimized] = useState<OptimizeResponse | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
+  const guard = useRequestGuard();
 
   const run = async () => {
+    const ticket = guard.next();
     setLoading(true);
-    setError("");
+    setOptimizing(false);
+    setError(null);
     setOptimized(null);
+    setSelected(new Set());
     try {
-      setReport(await api.diagnosis(smeId));
+      const data = await api.diagnosis(smeId);
+      if (guard.isCurrent(ticket)) setReport(data);
     } catch (e) {
-      setError(String(e));
-      setReport(null);
+      if (guard.isCurrent(ticket)) {
+        setError(e);
+        setReport(null);
+      }
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(ticket)) setLoading(false);
     }
   };
 
+  useEffect(() => {
+    guard.cancel();
+    setReport(null);
+    setOptimized(null);
+    setSelected(new Set());
+    setError(null);
+    setLoading(false);
+    setOptimizing(false);
+    if (consented) void run();
+  }, [smeId, consented]);
+
   const runOptimize = async () => {
     if (!report) return;
-    setLoading(true);
-    setError("");
+    const ticket = guard.next();
+    setOptimizing(true);
+    setError(null);
     try {
       const levers = [...selected].map((i) => {
         const lev = report.levers[i];
@@ -38,112 +75,216 @@ export default function Diagnosis({ smeId }: { smeId: string }) {
           amount_vnd: lev.params.amount_vnd ?? 0,
         };
       });
-      setOptimized(await api.optimize(smeId, levers));
+      const data = await api.optimize(smeId, levers);
+      if (guard.isCurrent(ticket)) setOptimized(data);
     } catch (e) {
-      setError(String(e));
+      if (guard.isCurrent(ticket)) setError(e);
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(ticket)) setOptimizing(false);
     }
   };
 
+  const toggle = (i: number, checked: boolean) => {
+    const next = new Set(selected);
+    if (checked) next.add(i);
+    else next.delete(i);
+    setSelected(next);
+    setOptimized(null);
+  };
+
+  const matched = report?.pain_codes.filter((p) => p.matched) ?? [];
+
   return (
-    <section>
-      <h2>Chẩn đoán nguyên nhân & Tối ưu phi tín dụng</h2>
-      <button onClick={run} disabled={loading}>
-        {loading ? "Đang phân tích..." : `Chẩn đoán ${smeId}`}
-      </button>
-      {error && <p className="error">{error}</p>}
+    <section className="screen">
+      <ScreenHeader
+        step={3}
+        title="Chẩn đoán nguyên nhân & giải pháp phi tín dụng"
+        description="Xác định vì sao thiếu vốn và thử các cách giảm nhu cầu vay trước khi đề xuất khoản vay."
+        actions={
+          <button type="button" onClick={() => void run()} disabled={loading || optimizing}>
+            {loading ? <Spinner label="Đang phân tích..." /> : report ? "Chẩn đoán lại" : "Chẩn đoán"}
+          </button>
+        }
+      />
+      {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
+      {!report && !loading && error === null && (
+        <EmptyState title="Chưa có kết quả chẩn đoán">
+          Nhấn <strong>Chẩn đoán</strong> để phân tích hồ sơ {smeId}.
+        </EmptyState>
+      )}
+      {loading && !report && <div className="skeleton" />}
       {report && (
         <>
-          <div className="card-row">
-            <div className="card">
-              <h3>Nhu cầu vốn hiện tại (26 tuần)</h3>
-              <p className="big">{fmtVnd(report.funding_need_26w_vnd)}</p>
-            </div>
+          <div className="metrics">
+            <Metric
+              label="Nhu cầu vốn hiện tại (26 tuần)"
+              value={<Money value={report.funding_need_26w_vnd} />}
+              tone={report.funding_need_26w_vnd > 0 ? "warn" : "ok"}
+            />
             {report.payroll_urgency && (
-              <div className={`card ${report.payroll_urgency.urgent ? "highlight" : ""}`}>
-                <h3>Lương sắp đến hạn</h3>
-                <p className="big">{report.payroll_urgency.days_until} ngày</p>
-                <p>
-                  Trả lương {fmtVnd(report.payroll_urgency.amount_vnd)} vào{" "}
-                  {report.payroll_urgency.payroll_date}
-                  {report.payroll_urgency.urgent && " — KHẨN (≤4 ngày, không tự xoay được)"}
-                </p>
-              </div>
+              <Metric
+                label="Kỳ trả lương tới"
+                value={`${report.payroll_urgency.days_until} ngày nữa`}
+                hint={
+                  <>
+                    <Money value={report.payroll_urgency.amount_vnd} /> vào{" "}
+                    {fmtDate(report.payroll_urgency.payroll_date)}
+                    {report.payroll_urgency.urgent && " · Khẩn (≤4 ngày)"}
+                  </>
+                }
+                tone={report.payroll_urgency.urgent ? "danger" : "neutral"}
+              />
             )}
             {report.anchor_buyers > 0 && (
-              <div className="card">
-                <h3>Anchor buyer</h3>
-                <p className="big">{report.anchor_buyers}</p>
-                <p>Mở khả năng bao thanh toán / tài trợ chuỗi (SCF)</p>
-              </div>
+              <Metric
+                label="Khách hàng lớn (anchor buyer)"
+                value={report.anchor_buyers}
+                hint="Có thể dùng bao thanh toán / tài trợ chuỗi (SCF)"
+                tone="info"
+              />
             )}
             {optimized && (
-              <div className="card highlight">
-                <h3>Sau tối ưu phi tín dụng</h3>
-                <p className="big">{fmtVnd(optimized.funding_need_after_26w_vnd)}</p>
-                <p>Giảm {fmtVnd(optimized.reduction_vnd)}</p>
+              <Metric
+                label="Sau giải pháp phi tín dụng"
+                value={<Money value={optimized.funding_need_after_26w_vnd} />}
+                hint={
+                  <>
+                    Giảm <Money value={optimized.reduction_vnd} />
+                  </>
+                }
+                tone="ok"
+              />
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h3>Nhãn nguyên nhân chuẩn P01–P16</h3>
+              <span className="muted small">
+                {matched.length}/{report.pain_codes.length} nhãn khớp
+              </span>
+            </div>
+            <div className="pain-grid">
+              {report.pain_codes.map((p) => (
+                <span
+                  key={p.code}
+                  className={`pain-chip ${p.matched ? p.severity : "off"}`}
+                  title={p.matched ? `${p.name}: ${p.detail}` : `${p.name} (không khớp)`}
+                >
+                  {p.code}
+                </span>
+              ))}
+            </div>
+            {matched.length > 0 ? (
+              <ul className="item-list">
+                {matched.map((p) => (
+                  <li key={p.code}>
+                    <span className={`code-tag ${p.severity}`}>{p.code}</span>
+                    <div>
+                      <strong>{p.name}</strong>
+                      {p.detail && <div className="muted small">{p.detail}</div>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">Không có nhãn nguyên nhân nào khớp.</p>
+            )}
+          </div>
+
+          <div className="card">
+            <h3>Nguyên nhân phát hiện</h3>
+            {report.findings.length === 0 ? (
+              <p className="muted">Không phát hiện bất thường nổi bật.</p>
+            ) : (
+              <ul className="item-list">
+                {report.findings.map((f) => (
+                  <li key={f.code} className={`finding ${f.severity}`}>
+                    <LabelBadge def={labelOf(SEVERITY, f.severity)} code={f.severity} />
+                    <div>
+                      <strong>{f.title}</strong>
+                      <div className="muted small">{f.detail}</div>
+                    </div>
+                    {f.amount_vnd > 0 && (
+                      <span className="item-amount">
+                        <Money value={f.amount_vnd} />
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <h3>Giải pháp phi tín dụng</h3>
+              <span className="muted small">Chọn một hoặc nhiều giải pháp để mô phỏng</span>
+            </div>
+            {report.levers.length === 0 ? (
+              <p className="muted">Không có giải pháp phi tín dụng phù hợp cho hồ sơ này.</p>
+            ) : (
+              <div className="lever-list">
+                {report.levers.map((lev, i) => (
+                  <label key={lev.lever} className={`lever ${selected.has(i) ? "selected" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={selected.has(i)}
+                      onChange={(e) => toggle(i, e.target.checked)}
+                    />
+                    <span className="lever-body">
+                      <strong>{lev.title}</strong>
+                      <span className="muted small">{lev.description}</span>
+                    </span>
+                    <span className="item-amount">
+                      tối đa <Money value={lev.potential_amount_vnd} />
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+            <div className="actions">
+              <button
+                type="button"
+                onClick={() => void runOptimize()}
+                disabled={loading || optimizing || selected.size === 0}
+              >
+                {optimizing ? (
+                  <Spinner label="Đang mô phỏng..." />
+                ) : selected.size === 0 ? (
+                  "Chọn giải pháp để mô phỏng"
+                ) : (
+                  `Mô phỏng ${selected.size} giải pháp đã chọn`
+                )}
+              </button>
+            </div>
+            {optimized && (
+              <div className="result-box">
+                <div className="compare">
+                  <div>
+                    <span className="muted small">Trước</span>
+                    <strong>
+                      <Money value={optimized.funding_need_before_26w_vnd} />
+                    </strong>
+                  </div>
+                  <span className="arrow" aria-hidden="true">
+                    →
+                  </span>
+                  <div>
+                    <span className="muted small">Sau</span>
+                    <strong className="text-ok">
+                      <Money value={optimized.funding_need_after_26w_vnd} />
+                    </strong>
+                  </div>
+                </div>
+                <ul className="bullet-list">
+                  {optimized.applied_levers.map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
-          <h3>Nhãn nguyên nhân chuẩn P01–P16</h3>
-          <div className="pain-grid">
-            {report.pain_codes.map((p) => (
-              <span
-                key={p.code}
-                className={`pain-chip ${p.matched ? p.severity : "off"}`}
-                title={p.matched ? `${p.name} — ${p.detail}` : p.name}
-              >
-                {p.code}
-              </span>
-            ))}
-          </div>
-          <ul className="mono-list">
-            {report.pain_codes
-              .filter((p) => p.matched && p.detail)
-              .map((p) => (
-                <li key={p.code}>
-                  [{p.code}] {p.name}: {p.detail}
-                </li>
-              ))}
-          </ul>
-          <h3>Nguyên nhân phát hiện</h3>
-          <ul className="findings">
-            {report.findings.map((f) => (
-              <li key={f.code} className={`finding ${f.severity}`}>
-                <strong>{f.title}</strong> — {f.detail}
-              </li>
-            ))}
-            {report.findings.length === 0 && <li>Không phát hiện bất thường nổi bật.</li>}
-          </ul>
-          <h3>Đòn bẩy phi tín dụng (chọn để mô phỏng)</h3>
-          {report.levers.map((lev, i) => (
-            <label key={lev.lever} className="lever">
-              <input
-                type="checkbox"
-                checked={selected.has(i)}
-                onChange={(e) => {
-                  const next = new Set(selected);
-                  if (e.target.checked) next.add(i);
-                  else next.delete(i);
-                  setSelected(next);
-                }}
-              />
-              <span>
-                <strong>{lev.title}</strong> — {lev.description}
-              </span>
-            </label>
-          ))}
-          <button onClick={runOptimize} disabled={loading || selected.size === 0}>
-            Mô phỏng {selected.size} đòn bẩy đã chọn
-          </button>
-          {optimized && (
-            <ul className="mono-list">
-              {optimized.applied_levers.map((s, i) => (
-                <li key={i}>{s}</li>
-              ))}
-            </ul>
-          )}
         </>
       )}
     </section>

@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import {
   api,
+  fmtDate,
   fmtVnd,
+  fmtVndFull,
   Analysis,
   ChatResponse,
   ScenarioTrace,
@@ -9,8 +11,42 @@ import {
   StressResult,
   SuggestedScenario,
 } from "../api";
+import { ADJUSTMENT, CHAT_ACTION, DECISION, IMPACT, labelOf, LEVER, textOf } from "../labels";
+import {
+  ErrorNotice,
+  LabelBadge,
+  Money,
+  Notice,
+  ScreenHeader,
+  Spinner,
+  useRequestGuard,
+} from "../components/ui";
 
-export default function StressTest({ smeId }: { smeId: string }) {
+interface Props {
+  smeId: string;
+  consented: boolean;
+  onGoConsent: () => void;
+}
+
+/** Signed delta; `higherIsBetter` decides whether an increase is shown as good or bad. */
+function Delta({ value, higherIsBetter }: { value: number; higherIsBetter: boolean }) {
+  if (!value) return <span className="muted">0</span>;
+  const good = higherIsBetter ? value > 0 : value < 0;
+  return (
+    <span className={good ? "text-ok" : "text-danger"} title={fmtVndFull(value)}>
+      {value > 0 ? "+" : ""}
+      {fmtVnd(value)}
+    </span>
+  );
+}
+
+function Verdict({ result }: { result: StressResult }) {
+  if (result.repayment_broken) return <span className="badge danger lg">✕ Đứt nguồn trả nợ</span>;
+  if (result.risk_increased) return <span className="badge warn lg">! Rủi ro tăng</span>;
+  return <span className="badge ok lg">✓ Nguồn trả nợ an toàn</span>;
+}
+
+export default function StressTest({ smeId, consented, onGoConsent }: Props) {
   const [candidates, setCandidates] = useState<string[]>([]);
   const [suggested, setSuggested] = useState<SuggestedScenario[]>([]);
   const [traces, setTraces] = useState<ScenarioTrace[]>([]);
@@ -20,80 +56,99 @@ export default function StressTest({ smeId }: { smeId: string }) {
   const [presets, setPresets] = useState<StressPresetResult | null>(null);
   const [question, setQuestion] = useState("");
   const [chatReply, setChatReply] = useState<ChatResponse | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState<"" | "chat" | "manual" | "presets" | "candidates">("");
+  const guard = useRequestGuard();
+  const busy = loading !== "";
 
-  const refreshContext = async (targetSme: string) => {
+  const refreshContext = async (targetSme: string, ticket: number) => {
     try {
       const [suggestions, recentTraces] = await Promise.all([
         api.suggestedScenarios(targetSme),
         api.advisoryTraces(targetSme, 8),
       ]);
+      if (!guard.isCurrent(ticket)) return;
       setSuggested(suggestions);
       setTraces(recentTraces);
       if (suggestions.length > 0) {
         setCandidates(suggestions.map((s) => s.invoice_id));
-        setInvoiceId(suggestions[0].invoice_id);
+        setInvoiceId((current) => current || suggestions[0].invoice_id);
       }
     } catch {
-      // Ignore silent auto-load errors (e.g. before RM grants consent in Screen 1).
+      // Silent auto-load: errors surface when the RM runs an action explicitly.
     }
   };
 
   useEffect(() => {
+    const ticket = guard.next();
     setCandidates([]);
     setSuggested([]);
     setTraces([]);
     setInvoiceId("");
     setDays(14);
     setResult(null);
+    setPresets(null);
     setQuestion("");
     setChatReply(null);
-    setError("");
-    void refreshContext(smeId);
-  }, [smeId]);
+    setError(null);
+    setLoading("");
+    if (consented) void refreshContext(smeId, ticket);
+  }, [smeId, consented]);
 
   const loadCandidates = async () => {
-    setError("");
+    const ticket = guard.next();
+    setError(null);
+    setLoading("candidates");
     try {
       const analysis: Analysis = await api.analyze(smeId);
+      if (!guard.isCurrent(ticket)) return;
       const ids = analysis.stress_candidates.map((c) => c.record_id);
       setCandidates(ids);
       if (ids.length && !ids.includes(invoiceId)) setInvoiceId(ids[0]);
-      await refreshContext(smeId);
+      await refreshContext(smeId, ticket);
     } catch (e) {
-      setError(String(e));
+      if (guard.isCurrent(ticket)) setError(e);
+    } finally {
+      if (guard.isCurrent(ticket)) setLoading("");
     }
   };
 
   const runManual = async (targetInvoice = invoiceId, targetDays = days) => {
     if (!targetInvoice) return;
-    setLoading(true);
-    setError("");
+    const ticket = guard.next();
+    setLoading("manual");
+    setError(null);
     setPresets(null);
     try {
-      setResult(await api.stressTest(smeId, targetInvoice, targetDays));
+      const data = await api.stressTest(smeId, targetInvoice, targetDays);
+      if (guard.isCurrent(ticket)) setResult(data);
     } catch (e) {
-      setError(String(e));
-      setResult(null);
+      if (guard.isCurrent(ticket)) {
+        setError(e);
+        setResult(null);
+      }
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(ticket)) setLoading("");
     }
   };
 
   const runPresets = async () => {
-    setLoading(true);
-    setError("");
+    const ticket = guard.next();
+    setLoading("presets");
+    setError(null);
     try {
       const data = await api.stressPresets(smeId, invoiceId || undefined);
+      if (!guard.isCurrent(ticket)) return;
       setPresets(data);
       setResult(data.results[data.results.length - 1] ?? null);
       if (data.invoice_id) setInvoiceId(data.invoice_id);
     } catch (e) {
-      setError(String(e));
-      setPresets(null);
+      if (guard.isCurrent(ticket)) {
+        setError(e);
+        setPresets(null);
+      }
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(ticket)) setLoading("");
     }
   };
 
@@ -101,106 +156,138 @@ export default function StressTest({ smeId }: { smeId: string }) {
     const prompt = (promptOverride ?? question).trim();
     if (!prompt) return;
     if (promptOverride) setQuestion(promptOverride);
-    setLoading(true);
-    setError("");
+    const ticket = guard.next();
+    setLoading("chat");
+    setError(null);
     try {
       const reply = await api.chat(smeId, prompt);
+      if (!guard.isCurrent(ticket)) return;
       setChatReply(reply);
       if (reply.stress_result) {
         setResult(reply.stress_result);
+        setPresets(null);
       }
       try {
-        setTraces(await api.advisoryTraces(smeId, 8));
+        const recent = await api.advisoryTraces(smeId, 8);
+        if (guard.isCurrent(ticket)) setTraces(recent);
       } catch {
         // Keep chat result even if trace refresh fails.
       }
     } catch (e) {
-      setError(String(e));
+      if (guard.isCurrent(ticket)) setError(e);
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(ticket)) setLoading("");
     }
   };
 
+  const onAsk = (e: FormEvent) => {
+    e.preventDefault();
+    void ask();
+  };
+
   const comp = result?.comparison ?? null;
+  const fallback = chatReply?.manual_fallback ?? null;
+  const mode = chatReply ? (chatReply.trace_mode ?? (chatReply.llm_used ? "llm" : "fallback")) : "";
 
   return (
-    <section>
-      <h2>Stress-Test Nguồn trả nợ</h2>
+    <section className="screen">
+      <ScreenHeader
+        step={5}
+        title="Stress-test nguồn trả nợ"
+        description="Giả định một khoản thu về chậm để xem khả năng trả nợ và khuyến nghị thay đổi thế nào."
+      />
+
       <div className="card">
-        <h3>Hỏi bằng ngôn ngữ tự nhiên (AI điều phối)</h3>
+        <h3>Hỏi trợ lý AI</h3>
         {suggested.length > 0 && (
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "10px" }}>
+          <div className="chip-row" aria-label="Câu hỏi gợi ý">
             {suggested.map((item) => (
               <button
                 key={`${item.invoice_id}-${item.delay_days}`}
                 type="button"
-                disabled={loading}
+                className="chip"
+                disabled={busy}
                 onClick={() => void ask(item.prompt)}
+                title={item.prompt}
               >
-                {item.label} ({fmtVnd(item.amount_vnd)})
+                {item.label} · {fmtVnd(item.amount_vnd)}
               </button>
             ))}
           </div>
         )}
-        <div className="chat-row">
+        <form className="ask-row" onSubmit={onAsk}>
           <input
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="VD: Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?"
+            aria-label="Câu hỏi cho trợ lý AI"
           />
-          <button onClick={() => void ask()} disabled={loading}>
-            Hỏi
+          <button type="submit" disabled={busy || !question.trim()}>
+            {loading === "chat" ? <Spinner label="Đang trả lời..." /> : "Hỏi"}
           </button>
-        </div>
+        </form>
         {chatReply && (
-          <>
-            <p style={{ marginTop: "8px", fontSize: "0.9em" }}>
-              <strong>Hành động:</strong> {chatReply.action} ·{" "}
-              <strong>Chế độ:</strong> {chatReply.trace_mode ?? (chatReply.llm_used ? "llm" : "fallback")}{" "}
-              · <strong>Trạng thái:</strong> {chatReply.trace_status ?? "success"}
-              {chatReply.trace_id ? ` · Trace ${chatReply.trace_id}` : ""}
-            </p>
-            <pre className="reply">{chatReply.reply}</pre>
-            {chatReply.manual_fallback && (
-              <div style={{ marginTop: "8px", padding: "8px", border: "1px solid #d97706" }}>
-                <p>
-                  <strong>Phương án thao tác tay:</strong> {chatReply.manual_fallback.reason}
-                </p>
-                {chatReply.manual_fallback.suggested_invoice_id && (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() =>
-                      void runManual(
-                        chatReply.manual_fallback?.suggested_invoice_id ?? "",
-                        chatReply.manual_fallback?.suggested_delay_days ?? 14,
-                      )
-                    }
-                  >
-                    Chạy thủ công ({chatReply.manual_fallback.suggested_invoice_id} chậm{" "}
-                    {chatReply.manual_fallback.suggested_delay_days} ngày)
-                  </button>
-                )}
-              </div>
+          <div className="reply-card">
+            <div className="tag-row">
+              <span className="badge info">{textOf(CHAT_ACTION, chatReply.action)}</span>
+              <span className="badge neutral">{mode === "llm" ? "AI (LLM)" : "Luật dự phòng"}</span>
+              {chatReply.trace_status && chatReply.trace_status !== "success" && (
+                <span className="badge warn">{chatReply.trace_status}</span>
+              )}
+              {chatReply.timed_out && <span className="badge warn">AI quá thời gian</span>}
+              {chatReply.trace_id && <span className="muted small">Mã truy vết {chatReply.trace_id}</span>}
+            </div>
+            <div className="reply">{chatReply.reply}</div>
+            {fallback && (
+              <Notice
+                tone="warn"
+                title="Có thể chạy thủ công"
+                action={
+                  fallback.suggested_invoice_id ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void runManual(fallback.suggested_invoice_id ?? "", fallback.suggested_delay_days ?? 14)
+                      }
+                    >
+                      Chạy {fallback.suggested_invoice_id} chậm {fallback.suggested_delay_days} ngày
+                    </button>
+                  ) : undefined
+                }
+              >
+                {fallback.reason}
+              </Notice>
             )}
-          </>
+          </div>
         )}
       </div>
 
       <div className="card">
-        <h3>Chọn thủ công (fallback khi AI timeout hoặc cần tinh chỉnh)</h3>
-        <button onClick={() => void loadCandidates()}>Tải danh sách hóa đơn có thể stress-test</button>
-        {candidates.length > 0 && (
-          <div className="chat-row" style={{ marginTop: "8px" }}>
-            <select value={invoiceId} onChange={(e) => setInvoiceId(e.target.value)}>
-              {candidates.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </select>
-            <label>
-              Chậm {days} ngày
+        <div className="card-head">
+          <h3>Tự chọn kịch bản</h3>
+          <button type="button" className="btn-secondary btn-sm" onClick={() => void loadCandidates()} disabled={busy}>
+            {loading === "candidates" ? <Spinner label="Đang tải..." /> : "Tải danh sách khoản thu"}
+          </button>
+        </div>
+        {candidates.length === 0 ? (
+          <p className="muted">Nhấn “Tải danh sách khoản thu” để chọn hóa đơn cần stress-test.</p>
+        ) : (
+          <div className="form-grid">
+            <label className="field">
+              <span>Khoản thu (hóa đơn)</span>
+              <select value={invoiceId} onChange={(e) => setInvoiceId(e.target.value)}>
+                {candidates.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>
+                Số ngày chậm: <strong>{days} ngày</strong>
+              </span>
               <input
                 type="range"
                 min={1}
@@ -208,140 +295,215 @@ export default function StressTest({ smeId }: { smeId: string }) {
                 value={days}
                 onChange={(e) => setDays(Number(e.target.value))}
               />
+              <span className="range-scale">
+                <span>1</span>
+                <span>7</span>
+                <span>14</span>
+                <span>28</span>
+              </span>
             </label>
-            <button onClick={() => void runManual()} disabled={loading}>
-              Chạy stress-test
-            </button>
+            <div className="field field-actions">
+              <button type="button" onClick={() => void runManual()} disabled={busy || !invoiceId}>
+                {loading === "manual" ? <Spinner label="Đang chạy..." /> : "Chạy stress-test"}
+              </button>
+            </div>
           </div>
         )}
-        <div style={{ marginTop: "8px" }}>
-          <button type="button" onClick={() => void runPresets()} disabled={loading}>
-            Chạy 3 preset mặc định (+7 / +14 / +28 ngày)
+        <div className="divider" />
+        <div className="inline-action">
+          <div>
+            <strong>Bộ kịch bản chuẩn</strong>
+            <div className="muted small">Chạy lần lượt chậm 7, 14 và 28 ngày cho khoản thu lớn nhất (hoặc khoản đang chọn).</div>
+          </div>
+          <button type="button" className="btn-secondary" onClick={() => void runPresets()} disabled={busy}>
+            {loading === "presets" ? <Spinner label="Đang chạy..." /> : "Chạy +7 / +14 / +28 ngày"}
           </button>
         </div>
         {presets && (
-          <table style={{ marginTop: "8px" }}>
-            <thead>
-              <tr>
-                <th>Preset</th>
-                <th>Quyết định sau stress</th>
-                <th>Đáy số dư</th>
-                <th>Đứt nguồn trả nợ</th>
-              </tr>
-            </thead>
-            <tbody>
-              {presets.results.map((r) => (
-                <tr key={r.scenario.delay_days}>
-                  <td>+{r.scenario.delay_days} ngày</td>
-                  <td>{r.stressed_decision}</td>
-                  <td>{fmtVnd(r.stressed_analysis.forecast.lowest_balance_vnd)}</td>
-                  <td>{r.repayment_broken ? "Có" : r.risk_increased ? "Rủi ro tăng" : "Không"}</td>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Kịch bản</th>
+                  <th>Khuyến nghị sau stress</th>
+                  <th className="num">Số dư thấp nhất</th>
+                  <th>Nguồn trả nợ</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {presets.results.map((r) => (
+                  <tr key={r.scenario.delay_days}>
+                    <td>
+                      <strong>Chậm {r.scenario.delay_days} ngày</strong>
+                    </td>
+                    <td>
+                      <LabelBadge def={labelOf(DECISION, r.stressed_decision)} code={r.stressed_decision} />
+                    </td>
+                    <td className="num">
+                      <Money value={r.stressed_analysis.forecast.lowest_balance_vnd} />
+                    </td>
+                    <td>
+                      <Verdict result={r} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
 
       {result && (
-        <div className="card">
-          <h3>
-            Kết quả: {result.scenario.invoice_id} chậm {result.scenario.delay_days} ngày (
-            {result.scenario.original_date} → {result.scenario.revised_date})
-          </h3>
+        <div className="card card-primary">
+          <div className="card-head">
+            <div>
+              <span className="eyebrow">Kết quả stress-test</span>
+              <h3>
+                {result.scenario.invoice_id} chậm {result.scenario.delay_days} ngày
+              </h3>
+              <span className="muted small">
+                {fmtDate(result.scenario.original_date)} → {fmtDate(result.scenario.revised_date)}
+              </span>
+            </div>
+            <Verdict result={result} />
+          </div>
           {result.mapping_status === "horizon_exceeded" && (
-            <p className="error">
-              Khoản thu sau dịch chuyển vượt quá tuần 26 — kịch bản ở trạng thái chưa xác minh
-              (unverified), không giả định tiền xuất hiện sau kỳ dự báo.
-            </p>
+            <Notice tone="warn" title="Khoản thu bị đẩy ra ngoài tuần 26">
+              Kịch bản chưa xác minh được; hệ thống không giả định tiền về sau kỳ dự báo.
+            </Notice>
           )}
-          <p>
-            Đáy số dư trước: {fmtVnd(result.scenario.base_lowest_balance_vnd)} — Sau:{" "}
-            {fmtVnd(result.stressed_analysis.forecast.lowest_balance_vnd)} —{" "}
-            {result.repayment_broken ? (
-              <span className="badge danger">ĐỨT nguồn trả nợ</span>
-            ) : result.risk_increased ? (
-              <span className="badge danger">Rủi ro tăng</span>
-            ) : (
-              <span className="badge ok">Nguồn trả nợ an toàn</span>
-            )}
-          </p>
+          <div className="compare">
+            <div>
+              <span className="muted small">Khuyến nghị trước</span>
+              <LabelBadge def={labelOf(DECISION, result.baseline_decision)} code={result.baseline_decision} />
+            </div>
+            <span className="arrow" aria-hidden="true">
+              →
+            </span>
+            <div>
+              <span className="muted small">Khuyến nghị sau</span>
+              <LabelBadge def={labelOf(DECISION, result.stressed_decision)} code={result.stressed_decision} />
+            </div>
+          </div>
 
-          {comp && (
-            <>
-              <h4>So sánh Trước / Sau (26 tuần)</h4>
-              <table>
+          {comp ? (
+            <div className="table-wrap">
+              <table className="table">
                 <thead>
                   <tr>
-                    <th>Chỉ tiêu</th>
-                    <th>Trước stress</th>
-                    <th>Sau stress</th>
-                    <th>Chênh lệch</th>
+                    <th>Chỉ tiêu (26 tuần)</th>
+                    <th className="num">Trước stress</th>
+                    <th className="num">Sau stress</th>
+                    <th className="num">Chênh lệch</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <td>Đáy số dư</td>
-                    <td>
-                      {fmtVnd(comp.baseline_lowest_balance_vnd)} (tuần {comp.baseline_lowest_week})
+                    <td>Số dư thấp nhất</td>
+                    <td className="num">
+                      <Money value={comp.baseline_lowest_balance_vnd} />{" "}
+                      <span className="muted small">(T{comp.baseline_lowest_week})</span>
                     </td>
-                    <td>
-                      {fmtVnd(comp.stressed_lowest_balance_vnd)} (tuần {comp.stressed_lowest_week})
+                    <td className="num">
+                      <Money value={comp.stressed_lowest_balance_vnd} />{" "}
+                      <span className="muted small">(T{comp.stressed_lowest_week})</span>
                     </td>
-                    <td>{fmtVnd(comp.lowest_balance_delta_vnd)}</td>
+                    <td className="num">
+                      <Delta value={comp.lowest_balance_delta_vnd} higherIsBetter />
+                    </td>
                   </tr>
                   <tr>
                     <td>Nhu cầu vốn 26 tuần</td>
-                    <td>{fmtVnd(comp.baseline_funding_need_26w_vnd)}</td>
-                    <td>{fmtVnd(comp.stressed_funding_need_26w_vnd)}</td>
-                    <td>{fmtVnd(comp.funding_need_26w_delta_vnd)}</td>
+                    <td className="num">
+                      <Money value={comp.baseline_funding_need_26w_vnd} />
+                    </td>
+                    <td className="num">
+                      <Money value={comp.stressed_funding_need_26w_vnd} />
+                    </td>
+                    <td className="num">
+                      <Delta value={comp.funding_need_26w_delta_vnd} higherIsBetter={false} />
+                    </td>
                   </tr>
                   <tr>
                     <td>Tổng nguồn trả nợ</td>
-                    <td>{fmtVnd(comp.baseline_repayment_total_vnd)}</td>
-                    <td>{fmtVnd(comp.stressed_repayment_total_vnd)}</td>
-                    <td>{fmtVnd(comp.repayment_total_delta_vnd)}</td>
+                    <td className="num">
+                      <Money value={comp.baseline_repayment_total_vnd} />
+                    </td>
+                    <td className="num">
+                      <Money value={comp.stressed_repayment_total_vnd} />
+                    </td>
+                    <td className="num">
+                      <Delta value={comp.repayment_total_delta_vnd} higherIsBetter />
+                    </td>
                   </tr>
                 </tbody>
               </table>
-            </>
+            </div>
+          ) : (
+            <p>
+              Số dư thấp nhất: <Money value={result.scenario.base_lowest_balance_vnd} /> →{" "}
+              <Money value={result.stressed_analysis.forecast.lowest_balance_vnd} />
+            </p>
           )}
 
           {result.affected_repayment_sources.length > 0 && (
             <>
               <h4>Nguồn trả nợ bị ảnh hưởng</h4>
-              <ul className="mono-list">
+              <ul className="item-list">
                 {result.affected_repayment_sources.map((src) => (
                   <li key={`${src.record_id}-${src.impact}`}>
-                    <strong>
-                      [{src.impact}] {src.record_id}
-                    </strong>{" "}
-                    ({fmtVnd(src.amount_vnd)}): {src.detail}
+                    <LabelBadge def={labelOf(IMPACT, src.impact)} code={src.impact} />
+                    <div>
+                      <strong className="mono-text">{src.record_id}</strong>
+                      <div className="muted small">{src.detail}</div>
+                    </div>
+                    <span className="item-amount">
+                      <Money value={src.amount_vnd} />
+                    </span>
                   </li>
                 ))}
               </ul>
             </>
           )}
 
-          <h4>Đề xuất điều chỉnh khuyến nghị</h4>
-          <ul className="mono-list">
-            {result.adjustments.map((a, i) => (
-              <li key={i}>
-                <strong>[{a.action}]</strong> {a.detail}
-              </li>
-            ))}
-          </ul>
+          {result.adjustments.length > 0 && (
+            <>
+              <h4>Điều chỉnh khuyến nghị</h4>
+              <ul className="item-list">
+                {result.adjustments.map((a, i) => (
+                  <li key={i}>
+                    <LabelBadge def={labelOf(ADJUSTMENT, a.action)} code={a.action} />
+                    <div>
+                      {a.detail}
+                      {a.suggested_product && <div className="muted small">Sản phẩm gợi ý: {a.suggested_product}</div>}
+                    </div>
+                    {a.suggested_amount_vnd !== null && (
+                      <span className="item-amount">
+                        <Money value={a.suggested_amount_vnd} />
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
 
           {result.non_credit_alternatives.length > 0 && (
             <>
-              <h4>Phương án phi tín dụng ưu tiên (Vay ít hơn / Không vay)</h4>
-              <ul className="mono-list">
+              <h4>Ưu tiên giải pháp phi tín dụng (vay ít hơn hoặc không vay)</h4>
+              <ul className="item-list">
                 {result.non_credit_alternatives.map((lever) => (
                   <li key={lever.lever}>
-                    <strong>[{lever.lever}]</strong> {lever.title} (
-                    {fmtVnd(lever.potential_amount_vnd)}): {lever.description}
+                    <span className="badge info">{textOf(LEVER, lever.lever)}</span>
+                    <div>
+                      <strong>{lever.title}</strong>
+                      <div className="muted small">{lever.description}</div>
+                    </div>
+                    <span className="item-amount">
+                      <Money value={lever.potential_amount_vnd} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -351,18 +513,42 @@ export default function StressTest({ smeId }: { smeId: string }) {
       )}
 
       {traces.length > 0 && (
-        <div className="card">
-          <h3>Dấu vết điều phối AI gần đây (đã che PII)</h3>
-          <ul className="mono-list">
-            {traces.map((t) => (
-              <li key={t.trace_id}>
-                <strong>{t.trace_id}</strong> [{t.mode}/{t.status}] action={t.action}{" "}
-                {t.parsed_invoice_id ? `(${t.parsed_invoice_id}, +${t.parsed_delay_days}d) ` : ""}
-                {t.latency_ms}ms — "{t.question_masked}"
-              </li>
-            ))}
-          </ul>
-        </div>
+        <details className="details card">
+          <summary>Lịch sử điều phối AI gần đây ({traces.length}, đã che thông tin cá nhân)</summary>
+          <div className="table-wrap">
+            <table className="table compact">
+              <thead>
+                <tr>
+                  <th>Mã</th>
+                  <th>Câu hỏi</th>
+                  <th>Hành động</th>
+                  <th>Chế độ</th>
+                  <th className="num">Thời gian</th>
+                </tr>
+              </thead>
+              <tbody>
+                {traces.map((t) => (
+                  <tr key={t.trace_id}>
+                    <td className="mono-text">{t.trace_id}</td>
+                    <td>{t.question_masked}</td>
+                    <td>
+                      {textOf(CHAT_ACTION, t.action)}
+                      {t.parsed_invoice_id && (
+                        <div className="muted small">
+                          {t.parsed_invoice_id}, +{t.parsed_delay_days} ngày
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {t.mode}/{t.status}
+                    </td>
+                    <td className="num">{t.latency_ms} ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
     </section>
   );
