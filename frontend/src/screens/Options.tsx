@@ -260,6 +260,11 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
             </div>
           )}
 
+          <div className="card card-accent plan-b">
+            <div className="card-head"><h3>Plan B và rút vốn đúng quy mô</h3></div>
+            <p className="rm-hint">Khi tư vấn vay ít hơn hoặc ngắn hơn, nên đề xuất kèm <strong>hạn mức dự phòng</strong> có thể giải ngân bổ sung trong 24–48 giờ, và chỉ <strong>rút đúng phần cần</strong> (ví dụ duyệt 1,5 tỷ, rút trước 1 tỷ trong 3 tháng). Đây là gợi ý tư vấn, hạn mức và thời gian giải ngân thực tế phụ thuộc quy định sản phẩm và kết quả thẩm định.</p>
+          </div>
+
           <div className="card">
             <div className="card-head">
               <h3>Bảng xếp hạng phương án</h3>
