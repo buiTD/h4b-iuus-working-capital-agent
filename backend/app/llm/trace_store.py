@@ -6,9 +6,9 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
-from app.llm.guardrails import mask_pii_for_prompt
 from app.llm.models import ScenarioTraceOut
 from app.security.pii import redact_text_for_log
 
@@ -44,6 +44,7 @@ class ScenarioTraceStore:
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._lock = Lock()
         self._conn.executescript(SCHEMA_SQL)
         self._conn.commit()
 
@@ -73,13 +74,12 @@ class ScenarioTraceStore:
         normalized_sme = sme_id.strip()
         trace_id = f"TRC-{uuid.uuid4().hex[:10].upper()}"
         created_at = datetime.now(UTC).isoformat()
-        safe_question = redact_text_for_log(mask_pii_for_prompt(question.strip()))
-        safe_error = (
-            redact_text_for_log(mask_pii_for_prompt(error_detail)) if error_detail else None
-        )
+        safe_question = redact_text_for_log(question.strip())
+        safe_error = redact_text_for_log(error_detail) or None
+        safe_invoice_id = redact_text_for_log(parsed_invoice_id) or None
         broken_int = None if repayment_broken is None else int(repayment_broken)
         risk_int = None if risk_increased is None else int(risk_increased)
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO ai_scenario_traces (
@@ -96,7 +96,7 @@ class ScenarioTraceStore:
                     status,
                     model_name or "deterministic",
                     action,
-                    parsed_invoice_id,
+                    safe_invoice_id,
                     parsed_delay_days,
                     broken_int,
                     risk_int,
@@ -113,7 +113,7 @@ class ScenarioTraceStore:
             status=status,
             model_name=model_name or "deterministic",
             action=action,
-            parsed_invoice_id=parsed_invoice_id,
+            parsed_invoice_id=safe_invoice_id,
             parsed_delay_days=parsed_delay_days,
             repayment_broken=repayment_broken,
             risk_increased=risk_increased,
@@ -126,28 +126,29 @@ class ScenarioTraceStore:
         """Return newest traces strictly matching sme_id."""
         normalized_sme = sme_id.strip()
         bounded = max(1, min(limit, 100))
-        rows = self._conn.execute(
-            """
-            SELECT trace_id, sme_id, question_masked, mode, status, model_name,
-                   action, parsed_invoice_id, parsed_delay_days, repayment_broken,
-                   risk_increased, error_detail, latency_ms, created_at
-            FROM ai_scenario_traces
-            WHERE sme_id = ?
-            ORDER BY seq DESC
-            LIMIT ?
-            """,
-            (normalized_sme, bounded),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT trace_id, sme_id, question_masked, mode, status, model_name,
+                       action, parsed_invoice_id, parsed_delay_days, repayment_broken,
+                       risk_increased, error_detail, latency_ms, created_at
+                FROM ai_scenario_traces
+                WHERE sme_id = ?
+                ORDER BY seq DESC
+                LIMIT ?
+                """,
+                (normalized_sme, bounded),
+            ).fetchall()
         return [
             ScenarioTraceOut(
                 trace_id=row["trace_id"],
                 sme_id=row["sme_id"],
-                question_masked=row["question_masked"],
+                question_masked=redact_text_for_log(row["question_masked"]),
                 mode=row["mode"],
                 status=row["status"],
                 model_name=row["model_name"],
                 action=row["action"],
-                parsed_invoice_id=row["parsed_invoice_id"],
+                parsed_invoice_id=redact_text_for_log(row["parsed_invoice_id"]) or None,
                 parsed_delay_days=row["parsed_delay_days"],
                 repayment_broken=(
                     None if row["repayment_broken"] is None else bool(row["repayment_broken"])
@@ -155,7 +156,7 @@ class ScenarioTraceStore:
                 risk_increased=(
                     None if row["risk_increased"] is None else bool(row["risk_increased"])
                 ),
-                error_detail=row["error_detail"],
+                error_detail=redact_text_for_log(row["error_detail"]) or None,
                 latency_ms=int(row["latency_ms"]),
                 created_at=row["created_at"],
             )

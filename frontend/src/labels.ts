@@ -1,4 +1,5 @@
 /** Vietnamese, user-facing labels for the machine codes returned by the API. */
+import type { StressResult } from "./api";
 
 export type Tone = "ok" | "info" | "warn" | "danger" | "neutral";
 
@@ -14,6 +15,7 @@ export const DECISION: Record<string, LabelDef> = {
   partial_financing: { label: "Tài trợ một phần", tone: "warn" },
   defer_and_restructure: { label: "Hoãn vay, tái cấu trúc dòng tiền", tone: "warn" },
   no_feasible_credit: { label: "Chưa có phương án tín dụng khả thi", tone: "danger" },
+  insufficient_evidence: { label: "Chưa đủ dữ liệu xác minh", tone: "warn" },
   do_not_borrow_structural: { label: "Không nên vay (lỗ cơ cấu)", tone: "danger" },
 };
 
@@ -40,9 +42,30 @@ export const ADJUSTMENT: Record<string, LabelDef> = {
   giu_nguyen: { label: "Giữ nguyên", tone: "ok" },
   giam_so_tien_vay: { label: "Giảm số tiền vay", tone: "warn" },
   rut_ngan_ky_han: { label: "Rút ngắn kỳ hạn", tone: "warn" },
+  doi_phuong_an: { label: "Thử phương án khác", tone: "info" },
   yeu_cau_dat_coc: { label: "Yêu cầu đặt cọc", tone: "warn" },
   khong_nen_vay: { label: "Không nên vay", tone: "danger" },
 };
+
+const REPAYMENT_STATUS: Record<NonNullable<StressResult["repayment_status"]>, LabelDef> = {
+  safe: { label: "Phương án gốc vẫn đáp ứng theo tuần", tone: "ok" },
+  broken: { label: "Phương án gốc mất khả năng đáp ứng", tone: "danger" },
+  no_baseline_plan: { label: "Hồ sơ gốc chưa có phương án vay khả thi", tone: "warn" },
+  insufficient_evidence: { label: "Chưa đủ dữ liệu xác minh", tone: "warn" },
+  not_applicable: { label: "Hồ sơ gốc không khuyến nghị vay", tone: "info" },
+};
+
+export function repaymentVerdict(result: StressResult): LabelDef {
+  if (result.scenario.horizon_exceeded || result.mapping_status === "horizon_exceeded") {
+    return REPAYMENT_STATUS.insufficient_evidence;
+  }
+  if (result.repayment_status) return REPAYMENT_STATUS[result.repayment_status];
+  if (result.repayment_broken) return REPAYMENT_STATUS.broken;
+  if (!result.baseline_decision || result.baseline_decision !== "conditional_financing") {
+    return REPAYMENT_STATUS.no_baseline_plan;
+  }
+  return { label: "Xem kết quả mô phỏng theo tuần", tone: "info" };
+}
 
 export const LEVER: Record<string, string> = {
   thu_som_cong_no: "Thu sớm công nợ",
@@ -72,6 +95,7 @@ export const COVERAGE_BAND: Record<string, LabelDef> = {
 
 export const CHAT_ACTION: Record<string, string> = {
   stress_test: "Stress-test",
+  clarify: "Hỏi thêm thông tin",
   explain: "Giải thích",
   optimize: "Tối ưu phi tín dụng",
   unknown: "Chưa nhận diện được yêu cầu",

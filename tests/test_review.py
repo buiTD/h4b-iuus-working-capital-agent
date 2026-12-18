@@ -131,6 +131,8 @@ def test_edit_after_approval_and_publish_resets_to_draft_and_blocks_export(
     assert adv_v2.status_code == 200
     assert adv_v2.json()["exported_revision_no"] == 2
     assert adv_v2.json()["recommended_product"]["amount_vnd"] == 150_000_000
+    assert adv_v2.json()["recommended_product"]["ready"] is False
+    assert adv_v2.json()["recommended_product"]["estimated_cost_vnd"] is None
 
     r3 = review_client.post(
         f"/api/v1/review/sessions/{session_id}/edit",
@@ -272,6 +274,15 @@ def test_review_session_requires_active_consent_and_blocks_after_revoke(
     )
     assert r_app_blocked.status_code == 403
     assert r_app_blocked.json()["error"] == "CONSENT_REQUIRED"
+    assert client.get(f"/api/v1/review/sessions/{sess_id}").status_code == 403
+    assert client.get("/api/v1/review/sessions?sme_id=SME_TRADING").status_code == 403
+    assert (
+        client.post(
+            f"/api/v1/review/sessions/{sess_id}/return",
+            json={"actor": "rm_an", "reason": "Kiểm tra lại dữ liệu nguồn"},
+        ).status_code
+        == 403
+    )
 
     # Re-grant consent -> approve succeeds, revoke again -> customer-advisory blocked
     c2 = client.post(
@@ -316,5 +327,5 @@ def test_review_guardrails_block_banned_phrases_and_mask_pii(
     saved_note = pii_edit.json()["revisions"][1]["note"]
     assert "SYN0000101" not in saved_note
     assert "880010101" not in saved_note
-    assert "SYN****101" in saved_note
-    assert "880***101" in saved_note
+    assert "[TAX_ID_MASKED]" in saved_note
+    assert "[ACCOUNT_****0101]" in saved_note

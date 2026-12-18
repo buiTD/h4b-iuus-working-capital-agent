@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from app.cashflow.engine import CashflowAnalysisEngine
 from app.cashflow.models import CaseCashflowAnalysis
 from app.config import NON_APPROVAL_DISCLAIMER
+from app.diagnosis.models import OptimizeRequest
+from app.diagnosis.non_credit import NonCreditOptimizer
 from app.diagnosis.root_cause import DiagnosisEngine
 from app.llm import fallback
 from app.llm.client import (
@@ -29,7 +32,10 @@ from app.llm.guardrails import (
 )
 from app.llm.models import (
     AdvisoryChatResponse,
+    AdvisoryPlan,
+    AdvisoryScenarioContext,
     ManualFallbackOption,
+    ScenarioClarification,
     ScenarioTraceOut,
     SuggestedScenario,
 )
@@ -51,7 +57,7 @@ TraceStatus = Literal[
 
 @dataclass
 class _ParseOutcome:
-    parsed: dict[str, Any]
+    plan: AdvisoryPlan
     llm_used: bool
     mode: TraceMode
     status: TraceStatus
@@ -71,6 +77,7 @@ class AdvisoryService:
         self._db_path = Path(db_path)
         self._engine = CashflowAnalysisEngine(db_path)
         self._diagnosis = DiagnosisEngine(db_path)
+        self._optimizer = NonCreditOptimizer(db_path)
         self._stress = StressTestOrchestrator(db_path)
         self._llm = llm_client if llm_client is not None else LLMClient()
         self._trace_store = trace_store
@@ -86,17 +93,28 @@ class AdvisoryService:
             return []
         return self._trace_store.list_for_sme(sme_id.strip(), limit=limit)
 
-    def chat(self, sme_id: str, message: str) -> AdvisoryChatResponse:
+    def chat(
+        self,
+        sme_id: str,
+        message: str,
+        context: AdvisoryScenarioContext | None = None,
+        check_consent: Callable[[], None] | None = None,
+    ) -> AdvisoryChatResponse:
         """Parse the RM question, run the matching engine tool, narrate & trace."""
         t0 = time.perf_counter()
         normalized = sme_id.strip()
         analysis = self._engine.analyze(normalized)
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
+        if context and (context.sme_id != normalized or context.invoice_id not in candidate_ids):
+            raise ValueError("Kịch bản trước đó không thuộc hồ sơ đang xem")
         preferred_id = fallback.pick_preferred_candidate_id(analysis)
         masked_message = mask_pii_for_prompt(message)
 
-        outcome = self._parse_question(masked_message, analysis, preferred_id)
-        action = str(outcome.parsed.get("action") or "unknown")
+        outcome = self._parse_question(masked_message, analysis, preferred_id, context)
+        if check_consent is not None:
+            check_consent()
+        plan = outcome.plan
+        action = plan.action
         manual_fallback = (
             self._build_manual_fallback(normalized, preferred_id, candidate_ids, outcome)
             if outcome.timed_out or outcome.mode == "error_fallback"
@@ -106,13 +124,16 @@ class AdvisoryService:
         reply: str
         stress_result = None
         diagnosis = None
+        optimization = None
+        clarification = None
+        tool_runs = ["cashflow_analysis"]
         parsed_invoice_id: str | None = None
         parsed_delay_days: int | None = None
 
         if action == "stress_test":
             try:
                 parsed_invoice_id, parsed_delay_days = validate_scenario_payload(
-                    outcome.parsed, set(candidate_ids)
+                    plan.model_dump(), set(candidate_ids)
                 )
             except ValueError as exc:
                 self._record_trace(
@@ -122,18 +143,61 @@ class AdvisoryService:
                     status="validation_error",
                     action="stress_test",
                     latency_ms=int((time.perf_counter() - t0) * 1000),
-                    parsed_invoice_id=str(outcome.parsed.get("invoice_id") or "") or None,
-                    parsed_delay_days=_safe_int(outcome.parsed.get("delay_days")),
+                    parsed_delay_days=plan.delay_days,
                     error_detail=str(exc),
                 )
                 raise
-            stress_result = self._stress.run(normalized, parsed_invoice_id, parsed_delay_days)
+            stress_result = self._stress.run(
+                normalized, parsed_invoice_id, parsed_delay_days, baseline=analysis
+            )
+            tool_runs.append("stress_test")
             reply = fallback.narrate_stress_result(stress_result)
+        elif action == "clarify":
+            delay_days = plan.delay_days
+            if delay_days is not None and not 1 <= delay_days <= 28:
+                delay_days = None
+            invoice_id = plan.invoice_id if plan.invoice_id in candidate_ids else None
+            clarification = ScenarioClarification(
+                candidate_invoice_ids=candidate_ids,
+                invoice_id=invoice_id,
+                delay_days=delay_days,
+            )
+            if not candidate_ids:
+                reply = "Hồ sơ chưa có hóa đơn khớp với dự báo. Vui lòng kiểm tra dữ liệu gốc."
+            elif invoice_id is None and delay_days is None:
+                reply = "RM muốn thử hóa đơn nào và chậm bao nhiêu ngày, từ 1 đến 28?"
+            elif invoice_id is None:
+                reply = f"RM muốn thử hóa đơn nào với kịch bản chậm {delay_days} ngày?"
+            else:
+                reply = f"Hóa đơn {invoice_id} sẽ chậm bao nhiêu ngày, từ 1 đến 28?"
         elif action == "explain":
-            reply = fallback.narrate_analysis(analysis)
-        elif action == "optimize":
             diagnosis = self._diagnosis.diagnose(normalized)
-            reply = fallback.narrate_diagnosis(diagnosis)
+            tool_runs.append("diagnosis")
+            reply = (
+                fallback.narrate_analysis(analysis) + "\n\n" + fallback.narrate_diagnosis(diagnosis)
+            )
+        elif action == "optimize":
+            lever = fallback.parse_optimization_lever(masked_message)
+            if lever:
+                optimization = self._optimizer.optimize(normalized, OptimizeRequest(levers=[lever]))
+                tool_runs.append("non_credit_simulation")
+                reply = (
+                    f"Mô phỏng phi tín dụng. Nhu cầu vốn 26 tuần đổi từ "
+                    f"{optimization.funding_need_before_26w_vnd:,} VND thành "
+                    f"{optimization.funding_need_after_26w_vnd:,} VND. "
+                    f"Chênh lệch {optimization.delta_vnd:+,} VND. "
+                    "RM cần xác nhận điều kiện với các bên trước khi áp dụng."
+                )
+                if optimization.payables_after_horizon:
+                    reply += " Khoản chi dời ngoài 26 tuần vẫn phải thanh toán theo ngày mới."
+            else:
+                diagnosis = self._diagnosis.diagnose(normalized)
+                tool_runs.append("diagnosis")
+                reply = (
+                    f"{fallback.narrate_diagnosis(diagnosis)}\n"
+                    "Để mô phỏng, nêu mã hóa đơn và mức chiết khấu khi thu sớm, "
+                    "mã khoản phải trả và số ngày giãn nợ, hoặc số vốn chủ bổ sung theo triệu đồng."
+                )
         else:
             action = "unknown"
             reply = (
@@ -149,6 +213,8 @@ class AdvisoryService:
                 f"{reply}"
             )
 
+        if check_consent is not None:
+            check_consent()
         trace = self._record_trace(
             sme_id=normalized,
             question=masked_message,
@@ -175,6 +241,9 @@ class AdvisoryService:
             manual_fallback=manual_fallback,
             stress_result=stress_result,
             diagnosis=diagnosis,
+            optimization=optimization,
+            clarification=clarification,
+            tool_runs=tool_runs,
         )
 
     def _parse_question(
@@ -182,14 +251,16 @@ class AdvisoryService:
         masked_message: str,
         analysis: CaseCashflowAnalysis,
         preferred_id: str | None,
+        previous: AdvisoryScenarioContext | None,
     ) -> _ParseOutcome:
         """Parse via LLM when configured; fall back deterministically with typed trace status."""
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
+        local = AdvisoryPlan.model_validate(
+            fallback.parse_rm_question(masked_message, candidate_ids, preferred_id, previous)
+        )
         if not self._llm.is_configured:
             return _ParseOutcome(
-                parsed=fallback.parse_rm_question(
-                    masked_message, candidate_ids, preferred_invoice_id=preferred_id
-                ),
+                plan=local,
                 llm_used=False,
                 mode="fallback",
                 status="fallback_success",
@@ -205,52 +276,57 @@ class AdvisoryService:
         )
 
         try:
-            parsed = self._llm.complete_json(messages)
-            action = str(parsed.get("action") or "unknown")
-            if action == "stress_test":
-                validate_scenario_payload(parsed, set(candidate_ids))
+            plan = AdvisoryPlan.model_validate(self._llm.complete_json(messages))
+            if local.action in {"stress_test", "clarify", "optimize"}:
+                if plan != local:
+                    return _ParseOutcome(local, False, "fallback", "fallback_success")
+            elif plan.action in {"stress_test", "clarify"}:
+                # A model may identify the intent, but parameters must be grounded in the request.
+                grounded = AdvisoryPlan.model_validate(
+                    fallback.parse_rm_question(
+                        f"stress {masked_message}",
+                        candidate_ids,
+                        preferred_id,
+                        previous,
+                    )
+                )
+                if plan != grounded:
+                    return _ParseOutcome(grounded, False, "fallback", "fallback_success")
             return _ParseOutcome(
-                parsed=parsed,
+                plan=plan,
                 llm_used=True,
                 mode="llm",
                 status="success",
             )
-        except LLMTimeoutError as exc:
-            logger.warning("LLM timeout; falling back with manual option: %s", exc)
+        except LLMTimeoutError:
+            logger.warning("LLM timeout; falling back with manual option")
             return _ParseOutcome(
-                parsed=fallback.parse_rm_question(
-                    masked_message, candidate_ids, preferred_invoice_id=preferred_id
-                ),
+                plan=local,
                 llm_used=False,
                 mode="timeout_fallback",
                 status="timeout",
                 timed_out=True,
-                error_detail=str(exc),
+                error_detail="LLM timeout",
             )
-        except LLMNotConfiguredError as exc:
-            logger.info("LLM not configured at call time: %s", exc)
+        except LLMNotConfiguredError:
+            logger.info("LLM not configured at call time")
             return _ParseOutcome(
-                parsed=fallback.parse_rm_question(
-                    masked_message, candidate_ids, preferred_invoice_id=preferred_id
-                ),
+                plan=local,
                 llm_used=False,
                 mode="fallback",
                 status="fallback_success",
-                error_detail=str(exc),
             )
         except (LLMInvalidOutputError, LLMCallError, ValueError) as exc:
-            logger.warning("LLM parse failed, using fallback parser: %s", exc)
+            logger.warning("LLM parse failed, using fallback parser: %s", type(exc).__name__)
             status_val: TraceStatus = (
                 "invalid_output" if isinstance(exc, LLMInvalidOutputError) else "validation_error"
             )
             return _ParseOutcome(
-                parsed=fallback.parse_rm_question(
-                    masked_message, candidate_ids, preferred_invoice_id=preferred_id
-                ),
+                plan=local,
                 llm_used=False,
                 mode="error_fallback",
                 status=status_val,
-                error_detail=str(exc),
+                error_detail=type(exc).__name__,
             )
 
     @staticmethod
@@ -270,11 +346,8 @@ class AdvisoryService:
             }
             for cand in analysis.stress_candidates
         ]
-        raw = (
-            "Danh sách ứng viên stress-test: "
-            + json.dumps(candidates_payload, ensure_ascii=False)
-            + "\nTóm tắt phân tích:\n"
-            + fallback.narrate_analysis(analysis)
+        raw = "Danh sách ứng viên stress-test: " + json.dumps(
+            candidates_payload, ensure_ascii=False
         )
         return mark_untrusted(mask_pii_for_prompt(raw))
 
@@ -330,10 +403,3 @@ class AdvisoryService:
             risk_increased=risk_increased,
             error_detail=error_detail,
         )
-
-
-def _safe_int(raw: Any) -> int | None:
-    try:
-        return int(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        return None

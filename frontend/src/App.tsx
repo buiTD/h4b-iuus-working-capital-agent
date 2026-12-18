@@ -48,11 +48,27 @@ export default function App() {
   const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(null);
   const smeRef = useRef(smeId);
   const requestInFlight = useRef(false);
+  const consentVersion = useRef(0);
   const profile = DEMO_PROFILES.find((item) => item.id === smeId);
   const scope = analysis?.pham_vi_tu_van === "chi_vpbank" ? "VPBank"
     : analysis?.pham_vi_tu_van === "thi_truong" ? "Market" : profile?.scope;
   const tabIndex = TABS.findIndex((item) => item.id === tab);
   const showCopilot = tab === "stress" && copilotOpen;
+
+  useEffect(() => {
+    let active = true;
+    const version = consentVersion.current;
+    void api.listConsents(smeId).then((records) => {
+      if (!active || smeRef.current !== smeId || consentVersion.current !== version) return;
+      const scopes = new Set(records.filter((record) => !record.revoked).flatMap((record) => record.scopes));
+      const granted = Object.keys(SCOPE).every((required) => scopes.has(required));
+      setConsented(granted);
+      setRevoked(!granted && records.some((record) => record.revoked));
+    }).catch((error: unknown) => {
+      if (active && smeRef.current === smeId && consentVersion.current === version) setGrantError(error);
+    });
+    return () => { active = false; };
+  }, [smeId]);
 
   useEffect(() => {
     const desktop = window.matchMedia("(min-width: 1281px)");
@@ -116,6 +132,7 @@ export default function App() {
     }
     if (requestInFlight.current) return;
     requestInFlight.current = true;
+    consentVersion.current += 1;
     setGranting(true);
     setGrantError(null);
     try {
@@ -136,18 +153,21 @@ export default function App() {
   const revokeConsent = async () => {
     if (requestInFlight.current) return;
     requestInFlight.current = true;
+    consentVersion.current += 1;
     setRevoking(true);
     setGrantError(null);
     try {
-      const records = await api.listConsents(smeId);
-      for (const record of records) {
-        if (!record.revoked) await api.revokeConsent(smeId, record.consent_id);
-      }
+      await api.revokeCaseConsents(smeId);
       setConsented(false);
       setRevoked(true);
       setCompleted(new Set());
       setVisited(new Set(["dashboard"]));
       setSessionId(null);
+      setAnalysis(null);
+      setCopilotResult(null);
+      setManualDraft(null);
+      setReviewScenario(null);
+      setReviewDirty(false);
       setTab("dashboard");
     } catch (error) {
       setGrantError(error);
@@ -158,6 +178,7 @@ export default function App() {
   };
 
   const sendToReview = (result: StressResult) => {
+    if (!consented) return;
     setReviewScenario(result.scenario);
     complete("stress");
     goTo("review");

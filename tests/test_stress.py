@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -21,13 +22,14 @@ def _grant_all(client: TestClient, sme_id: str) -> None:
 def test_stress_orchestrator_keeps_safe_recommendation(synthetic_db_path: Path) -> None:
     _seed_full_26_weeks(synthetic_db_path)
     orch = StressTestOrchestrator(synthetic_db_path)
-    result = orch.run("SME_TRADING", "AR-T-1", 14)
+    result = orch.run("SME_TRADING", "AR-T-1", 1)
 
     assert result.scenario.invoice_id == "AR-T-1"
-    assert result.scenario.revised_date == "2027-01-05"
+    assert result.scenario.revised_date == "2026-12-23"
+    assert result.repayment_status == "safe"
     assert result.repayment_broken is False
     assert result.adjustments[0].action == "giu_nguyen"
-    assert result.stressed_analysis.forecast.weeks[2].inflow_vnd == 300_000_000
+    assert result.stressed_analysis.forecast.weeks[2].inflow_vnd == 1_200_000_000
 
 
 def test_stress_endpoint_validates_input(client: TestClient, synthetic_db_path: Path) -> None:
@@ -47,7 +49,9 @@ def test_stress_endpoint_validates_input(client: TestClient, synthetic_db_path: 
         json={"invoice_id": "AR-T-1", "delay_days": 14},
     )
     assert ok.status_code == 200
-    assert ok.json()["repayment_broken"] is False
+    assert ok.json()["repayment_status"] == "broken"
+    assert ok.json()["stressed_top"]["ready"] is True
+    assert 1 <= len(ok.json()["retest_attempts"]) <= 3
 
     bad_invoice = client.post(
         "/api/v1/stress-test/SME_TRADING",
@@ -113,9 +117,9 @@ def test_broken_repayment_triggers_borrow_less_suggestion(synthetic_db_path: Pat
     stressed.top_option = stressed.ranked_options[1]
 
     assert orch._is_repayment_broken(baseline, stressed) is True
-    actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, True)]
+    actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, "broken")]
     assert "giam_so_tien_vay" in actions
-    assert "rut_ngan_ky_han" in actions
+    assert "doi_phuong_an" in actions
     assert "yeu_cau_dat_coc" in actions
 
 
@@ -131,7 +135,7 @@ def test_broken_repayment_without_survivor_recommends_no_borrow(
     stressed.ranked_options = [_option("P-EXIST", ready=False, source_total=0, fee=1_000_000)]
     stressed.top_option = None
 
-    actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, True)]
+    actions = [s.action for s in orch._suggest_adjustments(baseline, stressed, "broken")]
     assert "khong_nen_vay" in actions
 
 
@@ -157,3 +161,41 @@ def test_stress_response_includes_comparison_affected_sources_and_non_credit(
         assert len(result.non_credit_alternatives) > 0
     else:
         assert result.non_credit_alternatives == []
+
+
+def test_stress_beyond_horizon_blocks_ready_even_for_ranked_products(
+    synthetic_db_path: Path,
+) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+    with sqlite3.connect(synthetic_db_path) as conn:
+        end = conn.execute(
+            "SELECT ngay_ket_thuc FROM weekly_cashflow_forecast WHERE sme_id=? AND tuan=?",
+            ("SME_TRADING", "26"),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE accounts_receivable SET ngay_thu_du_kien=? WHERE invoice_id=?",
+            (end, "AR-T-1"),
+        )
+        conn.execute(
+            "UPDATE weekly_cashflow_forecast SET thu_ky_vong_vnd=? WHERE sme_id=? AND tuan=?",
+            ("1200000000", "SME_TRADING", "26"),
+        )
+    result = StressTestOrchestrator(synthetic_db_path).run("SME_TRADING", "AR-T-1", 14)
+    assert result.mapping_status == "horizon_exceeded"
+    assert result.repayment_status == "insufficient_evidence"
+    assert result.stressed_decision == "insufficient_evidence"
+    assert all(not option.ready for option in result.stressed_analysis.ranked_options)
+    assert all(adjustment.action != "giu_nguyen" for adjustment in result.adjustments)
+    assert result.stressed_analysis.forecast.weeks[-1].inflow_vnd == 300_000_000
+
+
+def test_stress_without_a_feasible_baseline_does_not_claim_safety(
+    synthetic_db_path: Path,
+) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+    with sqlite3.connect(synthetic_db_path) as conn:
+        conn.execute("UPDATE financing_products SET so_ngay_giai_ngan = '100'")
+    result = StressTestOrchestrator(synthetic_db_path).run("SME_TRADING", "AR-T-1", 14)
+    assert result.repayment_status == "no_baseline_plan"
+    assert result.repayment_broken is False
+    assert all(adjustment.action != "giu_nguyen" for adjustment in result.adjustments)

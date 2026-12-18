@@ -102,6 +102,9 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
   const lead = findings.find((finding) => finding.severity === "critical")
     ?? findings.find((finding) => finding.severity === "warning") ?? findings[0];
   const maximum = Math.max(1, optimized?.funding_need_before_26w_vnd ?? 0, optimized?.funding_need_after_26w_vnd ?? 0);
+  const needDelta = optimized
+    ? optimized.delta_vnd ?? (optimized.funding_need_after_26w_vnd - optimized.funding_need_before_26w_vnd)
+    : 0;
 
   return (
     <section className="screen">
@@ -181,8 +184,17 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
                   <div className="sim-bar" key={label}><div><span>{label}</span><strong><Money value={Number(amount)} /></strong></div>
                     <span className={label === "Cơ sở" ? "sim-base" : "sim-after"} style={{ width: Number(amount) / maximum * 100 + "%" }} />
                   </div>)}
-                <strong className={optimized.reduction_vnd >= 0 ? "text-ok" : "text-danger"}>Chênh lệch nhu cầu <Money value={-optimized.reduction_vnd} /></strong>
+                <strong className={needDelta > 0 ? "text-danger" : needDelta < 0 ? "text-ok" : "muted"}>
+                  {needDelta > 0 ? "Nhu cầu tăng" : needDelta < 0 ? "Nhu cầu giảm" : "Nhu cầu không đổi"}
+                  {needDelta !== 0 && <> <Money value={Math.abs(needDelta)} /></>}
+                </strong>
                 <ul className="bullet-list">{optimized.applied_levers.map((detail, index) => <li key={index}>{detail}</li>)}</ul>
+                {Boolean(optimized.payables_after_horizon?.length) &&
+                  <Notice tone="warn" title="Còn khoản phải trả sau tuần 26">
+                    <ul className="bullet-list">{optimized.payables_after_horizon?.map((bill) =>
+                      <li key={bill.bill_id}>{bill.bill_id} còn <Money value={bill.amount_vnd} /> đến hạn {fmtDate(bill.revised_due_date)}</li>
+                    )}</ul>
+                  </Notice>}
                 <p className="muted small">Kết quả mô phỏng theo giả định vừa chọn.</p>
               </> : <><p>Nhu cầu hiện tại <strong><Money value={report.funding_need_26w_vnd} /></strong></p>
                 <p className="muted">Chạy mô phỏng để so sánh với kịch bản cơ sở.</p></>}
