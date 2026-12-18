@@ -17,6 +17,9 @@ interface Props {
   sessionId: string | null;
   onSession: (id: string | null) => void;
   onGoConsent: () => void;
+  scenarioDraft: { invoice_id: string; delay_days: number } | null;
+  onPublished: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
 type Status = ReviewSession["status"];
@@ -52,7 +55,7 @@ function Pipeline({ status }: { status: Status }) {
   );
 }
 
-export default function Review({ smeId, sessionId, onSession, onGoConsent }: Props) {
+export default function Review({ smeId, sessionId, onSession, onGoConsent, scenarioDraft, onPublished, onDirtyChange }: Props) {
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [advisory, setAdvisory] = useState<CustomerAdvisory | null>(null);
   const [actor, setActor] = useState("rm_demo");
@@ -62,6 +65,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
   const [scenarioInvoice, setScenarioInvoice] = useState("");
   const [scenarioDelay, setScenarioDelay] = useState("14");
   const [scenarioReason, setScenarioReason] = useState("");
+  const [scenarioDirty, setScenarioDirty] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState("");
   const [toast, setToast] = useState("");
@@ -78,6 +82,12 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
     setScenarioReason("");
     setToast("");
   }, [smeId]);
+
+  useEffect(() => {
+    if (!scenarioDraft) return;
+    setScenarioInvoice(scenarioDraft.invoice_id);
+    setScenarioDelay(String(scenarioDraft.delay_days));
+  }, [scenarioDraft]);
 
   const refresh = async (id: string) => {
     setError(null);
@@ -104,13 +114,14 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
       const s = await fn();
       setSession(s);
       onSession(s.session_id);
+      if (s.status === "published") onPublished();
       setToast(done);
       if (key === "return") setReason("");
       if (key === "edit") {
         setEditAmount("");
         setEditNote("");
       }
-      if (key === "scenario") setScenarioReason("");
+      if (key === "scenario") { setScenarioReason(""); setScenarioDirty(false); }
     } catch (e) {
       setError(e);
     } finally {
@@ -120,7 +131,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
 
   const actorName = actor.trim();
   const sid = session?.session_id ?? sessionId ?? "";
-  const create = wrap("create", "Đã tạo phiên review mới.", () => api.createSession(smeId, actorName));
+  const create = wrap("create", "Đã tạo phiên review mới.", () => api.createSession(smeId, actorName, scenarioDraft));
   const act = (action: string, done: string) =>
     wrap(action, done, () => api.act(sid, action, actorName, reason, smeId));
   const amountValue = editAmount.replace(/[^\d]/g, "");
@@ -160,6 +171,19 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
   const delayNum = Number(scenarioDelay);
   const delayValid = !scenarioInvoice.trim() || (Number.isInteger(delayNum) && delayNum >= 1 && delayNum <= 28);
   const top = session?.current_payload.analysis?.top_option ?? null;
+  const forecast = session?.current_payload.analysis?.forecast;
+  const docs = session?.current_payload.analysis?.missing_credit_docs ?? [];
+  const advisoryDecision = advisory?.decision;
+  const hasLoanAdvice = advisoryDecision === "conditional_financing" || advisoryDecision === "partial_financing";
+  const unsaved = Boolean(editAmount.trim() || editNote.trim() || scenarioDirty || scenarioReason.trim() || reason.trim());
+
+  useEffect(() => {
+    onDirtyChange(unsaved);
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved, onDirtyChange]);
   const overrideAmount = session?.current_payload.overrides?.amount_vnd;
 
   return (
@@ -190,7 +214,8 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
         {!actorName && <p className="field-error">Vui lòng nhập tên RM để thực hiện thao tác.</p>}
       </div>
 
-      {toast && <Notice tone="ok" title={toast} />}
+      {scenarioDraft && !session && <Notice tone="info" title="Kịch bản đã chọn">{scenarioDraft.invoice_id} chậm {scenarioDraft.delay_days} ngày sẽ được đưa vào phiên mới.</Notice>}
+      {toast && <div role="status"><Notice tone="ok" title={toast} /></div>}
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
 
       {!session && !busy && (
@@ -201,7 +226,8 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
 
       {session && (
         <>
-          <div className="card card-primary">
+          <div className="review-workspace">
+          <div className="card review-paper">
             <div className="card-head">
               <div>
                 <span className="eyebrow">Phiên {session.session_id}</span>
@@ -248,6 +274,21 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
               />
             </div>
 
+            {forecast && <div className="forecast-funding">
+              <div><span>Nhu cầu 26 tuần</span><strong><Money value={forecast.funding_need_26w_vnd} /></strong></div>
+              <div><span>Thiếu hụt thực tế</span><strong><Money value={forecast.factual_deficit_vnd} /></strong></div>
+              <div><span>Vùng đệm</span><strong><Money value={forecast.safety_buffer_vnd} /></strong></div>
+            </div>}
+            {top?.repayment_sources.length ? <><h4>Nguồn trả trong hồ sơ</h4>
+              <ul className="item-list compact">{top.repayment_sources.map((source) => <li key={source.record_id}>
+                <span>{source.record_id}</span><span>{fmtDate(source.expected_date)}</span><Money value={source.amount_vnd} />
+              </li>)}</ul></> : null}
+            {top?.risk_note && <Notice tone="warn" title="Rủi ro cần đối chiếu">{top.risk_note}</Notice>}
+          </div>
+          <aside className="card review-controls">
+            <h3>Kiểm duyệt hồ sơ</h3>
+            {docs.length > 0 && <div><h4>Hồ sơ còn thiếu</h4><ul className="bullet-list">{docs.map((doc, index) => <li key={index}>{doc}</li>)}</ul></div>}
+            {!can("advisory") && <p className="muted small">Bản tư vấn cho khách mở sau khi phiên hiện tại được duyệt.</p>}
             <div className="action-bar">
               <button type="button" onClick={act("submit", "Đã gửi phiên đi duyệt.")} disabled={!can("submit")}>
                 {label("submit", "Gửi duyệt")}
@@ -289,6 +330,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
             {status === "in_review" && (
               <p className="muted small">Phiên đang chờ duyệt nên tạm khóa chỉnh sửa. Trả lại phiên nếu cần sửa.</p>
             )}
+          </aside>
           </div>
 
           <div className="grid-2">
@@ -333,7 +375,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
                   <span>Mã hóa đơn</span>
                   <input
                     value={scenarioInvoice}
-                    onChange={(e) => setScenarioInvoice(e.target.value)}
+                    onChange={(e) => { setScenarioInvoice(e.target.value); setScenarioDirty(true); }}
                     placeholder="Để trống = cơ sở"
                   />
                 </label>
@@ -344,7 +386,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
                     min={1}
                     max={28}
                     value={scenarioDelay}
-                    onChange={(e) => setScenarioDelay(e.target.value)}
+                    onChange={(e) => { setScenarioDelay(e.target.value); setScenarioDirty(true); }}
                     disabled={!scenarioInvoice.trim()}
                   />
                 </label>
@@ -390,7 +432,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
                 <Metric label="Thâm hụt thực tế" value={<Money value={advisory.factual_deficit_vnd} />} />
                 <Metric label="Vùng đệm an toàn" value={<Money value={advisory.safety_buffer_vnd} />} />
               </div>
-              {advisory.recommended_product && (
+              {hasLoanAdvice && advisory.recommended_product && (
                 <p>
                   Sản phẩm đề xuất: <strong>{advisory.recommended_product.ten_san_pham}</strong> (
                   {advisory.recommended_product.ma_san_pham}) ·{" "}
@@ -399,6 +441,9 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent }: Pro
                   </strong>
                 </p>
               )}
+              {hasLoanAdvice && advisory.repayment_sources.length > 0 && <><h4>Nguồn trả nợ</h4><ul className="item-list compact">
+                {advisory.repayment_sources.map((source) => <li key={source.record_id}><span>{source.record_id}</span><Money value={source.amount_vnd} /></li>)}
+              </ul></>}
               {advisory.rm_note && (
                 <blockquote className="quote">
                   <strong>Ghi chú của RM:</strong> {advisory.rm_note}
