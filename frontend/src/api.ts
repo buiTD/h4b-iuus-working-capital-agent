@@ -423,6 +423,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface ConsentRecordOut {
+  consent_id: string;
+  sme_id: string;
+  scopes: string[];
+  revoked: boolean;
+}
+
 export const api = {
   grantConsent: (smeId: string) =>
     request("/api/v1/consent", {
@@ -434,6 +441,10 @@ export const api = {
         channel: "rm_ui",
       }),
     }),
+  listConsents: (smeId: string) =>
+    request<ConsentRecordOut[]>(`/api/v1/consent/${smeId}`),
+  revokeConsent: (smeId: string, consentId: string) =>
+    request(`/api/v1/consent/${smeId}/${consentId}/revoke`, { method: "POST", body: JSON.stringify({}) }),
   forecast: (smeId: string) =>
     request<CashflowForecast>(`/api/v1/cashflow/forecast/${smeId}`),
   analyze: (smeId: string) => request<Analysis>(`/api/v1/cashflow/analyze/${smeId}`),

@@ -105,7 +105,7 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
 
   return (
     <section className="screen">
-      <ScreenHeader step={3} title="Chẩn đoán và tối ưu" description="Kiểm tra nguyên nhân thiếu vốn và thử các giải pháp phi tín dụng."
+      <ScreenHeader step={2} title="Phân tích và tối ưu" description="Kiểm tra nguyên nhân thiếu vốn và thử các giải pháp phi tín dụng."
         actions={<button type="button" onClick={() => void run()} disabled={loading || optimizing}>{loading ? <Spinner label="Đang phân tích" /> : report ? "Chẩn đoán lại" : "Chẩn đoán"}</button>} />
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
       {loading && !report && <div className="skeleton" />}

@@ -68,7 +68,7 @@ export default function Forecast({ smeId, consented, onGoConsent, onDiagnosis, o
   return (
     <section className="screen">
       <ScreenHeader
-        step={2}
+        step={3}
         title="Dự báo dòng tiền 26 tuần"
         description="Số dư tiền tham chiếu theo tuần, nhu cầu vốn 13 và 26 tuần, so với vùng đệm an toàn."
         actions={
@@ -110,7 +110,7 @@ export default function Forecast({ smeId, consented, onGoConsent, onDiagnosis, o
           {flow.decision_branch && (
             <div className="forecast-insight">
               <DecisionBanner branch={flow.decision_branch} />
-              <button type="button" className="btn-secondary" onClick={onDiagnosis}>Xem nguyên nhân <ArrowRight size={16} /></button>
+              <button type="button" className="btn-secondary" onClick={onDiagnosis}>Xem lại nguyên nhân <ArrowRight size={16} /></button>
             </div>
           )}
           <details className="details card">

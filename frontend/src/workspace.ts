@@ -5,4 +5,12 @@ export const DEMO_PROFILES = [
   { id: "SME1305", name: "Hồ sơ hộ kinh doanh", initials: "HK", scope: "VPBank", type: "Hộ kinh doanh", context: "Cần rà soát chứng từ và dòng tiền.", color: "lilac" },
 ] as const;
 
-export type WorkspaceTab = "dashboard" | "forecast" | "diagnosis" | "options" | "stress" | "review";
+export type WorkspaceTab = "dashboard" | "diagnosis" | "forecast" | "options" | "stress" | "review";
+
+/** Tài khoản RM đang đăng nhập (mô phỏng — thay bằng phiên đăng nhập thật khi có). */
+export const RM_ACCOUNT = {
+  name: "Nguyễn Minh Anh",
+  initials: "NA",
+  code: "RM-0231",
+  unit: "Khối SME · CN TP.HCM",
+} as const;
