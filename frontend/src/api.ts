@@ -336,7 +336,7 @@ export interface ReviewSession {
   published_revision: number | null;
   audit_trail: AuditEntry[];
   current_payload: {
-    analysis?: { top_option?: ProductOption | null; decision?: string };
+    analysis?: { top_option?: ProductOption | null; decision?: string; forecast?: CashflowForecast; missing_credit_docs?: string[] };
     overrides?: { amount_vnd?: number; ma_san_pham?: string };
     scenario?: { invoice_id: string; delay_days: number } | null;
   };
@@ -464,10 +464,10 @@ export const api = {
     request<ScenarioTrace[]>(`/api/v1/advisory/${smeId}/traces?limit=${limit}`),
   creditFile: (smeId: string, product: string) =>
     request<CreditFile>(`/api/v1/credit-file/${smeId}/${product}`),
-  createSession: (smeId: string, actor: string) =>
+  createSession: (smeId: string, actor: string, scenario?: { invoice_id: string; delay_days: number } | null) =>
     request<ReviewSession>("/api/v1/review/sessions", {
       method: "POST",
-      body: JSON.stringify({ sme_id: smeId, created_by: actor }),
+      body: JSON.stringify({ sme_id: smeId, created_by: actor, ...(scenario && { invoice_id: scenario.invoice_id, delay_days: scenario.delay_days }) }),
     }),
   listSessions: (smeId: string) =>
     request<ReviewSession[]>(`/api/v1/review/sessions?sme_id=${encodeURIComponent(smeId)}`),

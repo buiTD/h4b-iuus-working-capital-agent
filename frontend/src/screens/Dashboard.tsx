@@ -1,16 +1,8 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
+import { ArrowDownRight, ArrowRight, Building2, Database, Search, ShieldCheck } from "lucide-react";
 import { fmtDate } from "../api";
-import { SCOPE } from "../labels";
-import { ErrorNotice, Notice, ScreenHeader, Spinner } from "../components/ui";
-
-interface Props {
-  smeId: string;
-  consented: boolean;
-  granting: boolean;
-  grantError: unknown;
-  onGrant: () => Promise<void>;
-  onStart: () => void;
-}
+import { ErrorNotice, Notice, Spinner } from "../components/ui";
+import { DEMO_PROFILES } from "../workspace";
 
 interface Health {
   status?: string;
@@ -20,141 +12,109 @@ interface Health {
   table_counts?: Record<string, number>;
 }
 
-const FLOW = [
-  "Ghi nhận consent dữ liệu của khách hàng",
-  "Xem dự báo dòng tiền 26 tuần và nhu cầu vốn",
-  "Chẩn đoán nguyên nhân, thử các giải pháp không cần vay",
-  "So sánh phương án vay và hồ sơ còn thiếu",
-  "Stress-test nguồn trả nợ khi khoản thu về chậm",
-  "RM review, duyệt và gửi bản tư vấn cho khách hàng",
-];
-
-export default function Dashboard({ smeId, consented, granting, grantError, onGrant, onStart }: Props) {
+export default function Dashboard({ smeId, consented, onOpen }: {
+  smeId: string;
+  consented: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const [search, setSearch] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
-  const [healthError, setHealthError] = useState<unknown>(null);
+  const [error, setError] = useState<unknown>(null);
   const [checking, setChecking] = useState(false);
 
   const checkHealth = async () => {
     setChecking(true);
-    setHealthError(null);
+    setError(null);
     try {
-      const res = await fetch("/health");
-      const body = (await res.json()) as Health;
-      setHealth(body);
-    } catch (e) {
+      const response = await fetch("/health");
+      setHealth(await response.json() as Health);
+    } catch (err) {
       setHealth(null);
-      setHealthError(e instanceof SyntaxError ? new TypeError("bad gateway") : e);
+      setError(err instanceof SyntaxError ? new TypeError("bad gateway") : err);
     } finally {
       setChecking(false);
     }
   };
 
-  useEffect(() => {
-    void checkHealth();
-  }, []);
+  useEffect(() => { void checkHealth(); }, []);
 
-  const healthy = health?.status === "ok";
-  const totalRows = health?.table_counts
-    ? Object.values(health.table_counts).reduce((a, b) => a + b, 0)
-    : 0;
+  const query = search.trim().toLocaleLowerCase("vi");
+  const matches = DEMO_PROFILES.filter((profile) =>
+    [profile.name, profile.id, profile.scope, profile.type].some((value) => value.toLocaleLowerCase("vi").includes(query)),
+  );
+  const isSmeCode = /^sme\d+$/i.test(query);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (isSmeCode) onOpen(query);
+    else if (matches.length === 1) onOpen(matches[0].id);
+  };
 
   return (
-    <section className="screen">
-      <ScreenHeader
-        step={1}
-        title="Kết nối dữ liệu & Consent"
-        description="Kiểm tra kết nối dataset và ghi nhận sự đồng ý của khách hàng trước khi phân tích."
-      />
-
-      <div className="grid-2">
-        <div className="card">
-          <div className="card-head">
-            <h3>Kết nối dữ liệu</h3>
-            <button type="button" className="btn-secondary btn-sm" onClick={() => void checkHealth()} disabled={checking}>
-              {checking ? <Spinner label="Đang kiểm tra" /> : "Kiểm tra lại"}
-            </button>
-          </div>
-          {healthError !== null && <ErrorNotice error={healthError} />}
-          {health && (
-            <>
-              <div className="status-line">
-                <span className={`dot ${healthy ? "ok" : "warn"}`} aria-hidden="true" />
-                {healthy ? "Dữ liệu sẵn sàng" : "Dữ liệu chưa đầy đủ"}
-              </div>
-              <dl className="kv">
-                <dt>Ngày chốt đánh giá</dt>
-                <dd>{fmtDate(health.as_of_date)}</dd>
-                <dt>Nguồn dữ liệu</dt>
-                <dd>{health.db_filename ?? "—"}</dd>
-                <dt>Số bảng / bản ghi</dt>
-                <dd>
-                  {Object.keys(health.table_counts ?? {}).length} bảng ·{" "}
-                  {totalRows.toLocaleString("vi-VN")} bản ghi
-                </dd>
-              </dl>
-              {health.missing_tables && health.missing_tables.length > 0 && (
-                <Notice tone="warn" title="Thiếu bảng dữ liệu">
-                  {health.missing_tables.join(", ")}
-                </Notice>
-              )}
-              {health.table_counts && (
-                <details className="details">
-                  <summary>Chi tiết từng bảng</summary>
-                  <table className="table compact">
-                    <tbody>
-                      {Object.entries(health.table_counts).map(([name, count]) => (
-                        <tr key={name}>
-                          <td className="mono-text">{name}</td>
-                          <td className="num">{count.toLocaleString("vi-VN")}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </details>
-              )}
-            </>
-          )}
+    <section className="screen customer-workspace">
+      <div className="customer-hero">
+        <div className="hero-copy">
+          <div className="hero-kicker"><span /> TRỢ LÝ RM</div>
+          <h1>Tư vấn vốn<br />lưu động.</h1>
+          <p>Xem dòng tiền, so sánh phương án và kiểm tra nguồn trả nợ trước khi tư vấn.</p>
+          <button type="button" className="hero-button" onClick={() => onOpen(smeId)}>Mở hồ sơ {smeId} <ArrowRight size={17} /></button>
         </div>
-
-        <div className={`card ${consented ? "card-success" : ""}`}>
-          <div className="card-head">
-            <h3>Consent dữ liệu · {smeId}</h3>
-            {consented ? <span className="badge ok">✓ Đã ghi nhận</span> : <span className="badge warn">Chưa có</span>}
-          </div>
-          <p className="muted">Khách hàng đồng ý cho ngân hàng truy xuất các nguồn dữ liệu sau:</p>
-          <ul className="check-list">
-            {Object.entries(SCOPE).map(([key, label]) => (
-              <li key={key} className={consented ? "ok" : ""}>
-                {label}
-              </li>
-            ))}
-          </ul>
-          {grantError !== null && <ErrorNotice error={grantError} />}
-          <div className="actions">
-            {consented ? (
-              <button type="button" onClick={onStart}>
-                Bắt đầu phân tích →
-              </button>
-            ) : (
-              <button type="button" onClick={() => void onGrant()} disabled={granting}>
-                {granting ? <Spinner label="Đang ghi nhận..." /> : "Ghi nhận consent đầy đủ"}
-              </button>
-            )}
-          </div>
+        <div className="hero-visual" aria-hidden="true">
+          <span className="hero-ring outer" /><span className="hero-ring inner" />
+          <span className="hero-graphic-main"><Building2 size={45} strokeWidth={1.25} /></span>
+          <span className="hero-graphic-top"><ShieldCheck size={22} strokeWidth={1.7} /></span>
+          <span className="hero-graphic-bottom"><ArrowDownRight size={23} strokeWidth={1.7} /></span>
         </div>
       </div>
 
-      <div className="card">
-        <h3>Quy trình tư vấn</h3>
-        <ol className="flow-list">
-          {FLOW.map((text, i) => (
-            <li key={text}>
-              <span className="flow-num">{i + 1}</span>
-              {text}
-            </li>
-          ))}
-        </ol>
+      <div className="card customer-directory">
+        <div className="directory-heading">
+          <div><h2>Hồ sơ khách hàng</h2><p className="muted">Chọn một tình huống demo hoặc nhập mã hồ sơ.</p></div>
+          <form className="customer-search" onSubmit={submit}>
+            <Search size={16} aria-hidden="true" />
+            <input aria-label="Tìm hồ sơ SME" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm theo mã hoặc tình huống…" />
+            {query && (isSmeCode || matches.length === 1) && <button type="submit" className="btn-secondary btn-sm">Mở hồ sơ</button>}
+          </form>
+        </div>
+        <div className="table-wrap">
+          <table className="table directory-table">
+            <thead><tr><th>Hồ sơ demo</th><th>Phạm vi</th><th>Ủy quyền</th><th><span className="visually-hidden">Thao tác</span></th></tr></thead>
+            <tbody>
+              {matches.map((profile) => (
+                <tr key={profile.id}>
+                  <td><div className="profile-cell">
+                    <span aria-hidden="true" className={"profile-initials " + profile.color}>{profile.initials}</span>
+                    <div><strong>{profile.name}</strong><span>{profile.id} · {profile.type}</span>
+                      <span className="profile-mobile-meta">{profile.scope} · {profile.id === smeId && consented ? "Đã ghi nhận" : "Cần xác nhận"}</span>
+                    </div>
+                  </div></td>
+                  <td><span className="scope-token">{profile.scope}</span></td>
+                  <td><span className={profile.id === smeId && consented ? "case-state recorded" : "case-state"}>
+                    {profile.id === smeId && consented ? "Đã ghi nhận" : "Cần xác nhận"}
+                  </span></td>
+                  <td><button type="button" className="icon-button btn-secondary" onClick={() => onOpen(profile.id)} aria-label={"Mở hồ sơ " + profile.id}>
+                    <ArrowRight size={17} />
+                  </button></td>
+                </tr>
+              ))}
+              {matches.length === 0 && <tr><td colSpan={4} className="directory-empty">
+                {isSmeCode ? "Nhấn Mở hồ sơ để kiểm tra mã đã nhập." : "Không có hồ sơ demo khớp. Bạn có thể nhập mã SME để mở trực tiếp."}
+              </td></tr>}
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      <div className="dataset-strip card">
+        <span className="dataset-icon"><Database size={18} /></span>
+        <div><strong>{health?.status === "ok" ? "Nguồn dữ liệu sẵn sàng" : "Kết nối dữ liệu BTC"}</strong>
+          <p className="muted">{health ? "Ngày đánh giá " + fmtDate(health.as_of_date) + " · " + (health.db_filename ?? "SQLite") : "Kiểm tra kết nối trước khi phân tích."}</p>
+        </div>
+        <button type="button" className="btn-secondary btn-sm" onClick={() => void checkHealth()} disabled={checking}>
+          {checking ? <Spinner label="Đang kiểm tra" /> : "Kiểm tra lại"}
+        </button>
+      </div>
+      {error !== null && <ErrorNotice error={error} />}
+      {!!health?.missing_tables?.length && <Notice tone="warn" title="Thiếu bảng dữ liệu">{health.missing_tables.join(", ")}</Notice>}
     </section>
   );
 }

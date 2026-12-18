@@ -1,235 +1,254 @@
-import { FormEvent, useRef, useState } from "react";
-import { api, DISCLAIMER } from "./api";
-import { ErrorNotice, Notice, Spinner } from "./components/ui";
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity, ArrowLeft, ArrowRight, Building2, ChartNoAxesCombined, Check, ChevronRight,
+  ClipboardCheck, Columns3, FileSearch, Landmark, LockKeyhole, PanelLeftClose,
+  ShieldCheck, Sparkles,
+} from "lucide-react";
+import { Analysis, api, DISCLAIMER, StressResult } from "./api";
+import { ErrorNotice, Spinner } from "./components/ui";
+import Copilot from "./components/Copilot";
+import Drawer from "./components/Drawer";
 import Dashboard from "./screens/Dashboard";
 import Forecast from "./screens/Forecast";
 import Diagnosis from "./screens/Diagnosis";
 import Options from "./screens/Options";
 import StressTest from "./screens/StressTest";
 import Review from "./screens/Review";
+import { SCOPE } from "./labels";
+import { DEMO_PROFILES, WorkspaceTab } from "./workspace";
 
 const TABS = [
-  { id: "dashboard", label: "Kết nối & Consent", hint: "Kiểm tra dữ liệu, ghi nhận đồng ý" },
-  { id: "forecast", label: "Dự báo 26 tuần", hint: "Dòng tiền & nhu cầu vốn" },
-  { id: "diagnosis", label: "Chẩn đoán", hint: "Nguyên nhân & phi tín dụng" },
-  { id: "options", label: "Phương án vay", hint: "So sánh & ghép sản phẩm" },
-  { id: "stress", label: "Stress-test", hint: "Kiểm tra nguồn trả nợ" },
-  { id: "review", label: "RM duyệt", hint: "Review, duyệt & gửi KH" },
+  { id: "dashboard", label: "Hồ sơ & Consent", icon: Building2 },
+  { id: "forecast", label: "Dự báo dòng tiền", icon: ChartNoAxesCombined },
+  { id: "diagnosis", label: "Chẩn đoán & Tối ưu", icon: FileSearch },
+  { id: "options", label: "So sánh phương án", icon: Columns3 },
+  { id: "stress", label: "Stress-test", icon: Activity },
+  { id: "review", label: "RM duyệt", icon: ClipboardCheck },
 ] as const;
 
-type TabId = (typeof TABS)[number]["id"];
-
-/** Demo profiles described in the project README. */
-const DEMO_SMES = ["SME0009", "SME1091", "SME0007", "SME1305", "SME1339"];
-
 export default function App() {
-  const [tab, setTab] = useState<TabId>("dashboard");
-  const [visited, setVisited] = useState<Set<TabId>>(new Set(["dashboard"]));
+  const [tab, setTab] = useState<WorkspaceTab>("dashboard");
+  const [visited, setVisited] = useState<Set<WorkspaceTab>>(new Set(["dashboard"]));
+  const [completed, setCompleted] = useState<Set<WorkspaceTab>>(new Set());
   const [smeId, setSmeId] = useState("SME0009");
-  const [smeDraft, setSmeDraft] = useState("SME0009");
   const [consented, setConsented] = useState(false);
   const [granting, setGranting] = useState(false);
   const [grantError, setGrantError] = useState<unknown>(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(() => window.matchMedia("(min-width: 1281px)").matches);
+  const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 900px)").matches);
+  const [reviewDirty, setReviewDirty] = useState(false);
+  const [pendingProfile, setPendingProfile] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [copilotResult, setCopilotResult] = useState<StressResult | null>(null);
+  const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
+  const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(null);
   const smeRef = useRef(smeId);
-  smeRef.current = smeId;
+  const requestInFlight = useRef(false);
+  const profile = DEMO_PROFILES.find((item) => item.id === smeId);
+  const scope = analysis?.pham_vi_tu_van === "chi_vpbank" ? "VPBank"
+    : analysis?.pham_vi_tu_van === "thi_truong" ? "Market" : profile?.scope;
+  const tabIndex = TABS.findIndex((item) => item.id === tab);
+  const showCopilot = tab === "stress" && copilotOpen;
 
-  const tabIndex = TABS.findIndex((t) => t.id === tab);
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1281px)");
+    const narrow = window.matchMedia("(max-width: 900px)");
+    const closeOnSmallScreen = () => { if (!desktop.matches) setCopilotOpen(false); };
+    const resizeSidebar = () => setCollapsed(narrow.matches);
+    desktop.addEventListener("change", closeOnSmallScreen);
+    narrow.addEventListener("change", resizeSidebar);
+    return () => {
+      desktop.removeEventListener("change", closeOnSmallScreen);
+      narrow.removeEventListener("change", resizeSidebar);
+    };
+  }, []);
 
-  const goTo = (id: TabId) => {
-    setTab(id);
-    setVisited((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  const complete = (id: WorkspaceTab) => {
+    if (smeRef.current !== smeId) return;
+    setCompleted((previous) => previous.has(id) ? previous : new Set(previous).add(id));
   };
 
-  const applySme = (e?: FormEvent) => {
-    e?.preventDefault();
-    const next = smeDraft.trim().toUpperCase();
-    setSmeDraft(next);
-    if (!next || next === smeId) return;
-    setSmeId(next);
-    setConsented(false);
-    setGrantError(null);
-    setSessionId(null);
+  const goTo = (id: WorkspaceTab, authorized = consented) => {
+    if (id !== "dashboard" && !authorized) {
+      setConsentOpen(true);
+      return;
+    }
+    setTab(id);
+    setVisited((previous) => previous.has(id) ? previous : new Set(previous).add(id));
+    window.scrollTo({ top: 0, behavior: "instant" });
+  };
+
+  const openProfile = (next: string, discardDraft = false) => {
+    const normalized = next.trim().toUpperCase();
+    if (!normalized || requestInFlight.current) return;
+    if (normalized !== smeRef.current && reviewDirty && !discardDraft) {
+      setPendingProfile(normalized);
+      return;
+    }
+    if (normalized !== smeRef.current) {
+      setReviewDirty(false);
+      smeRef.current = normalized;
+      setSmeId(normalized);
+      setConsented(false);
+      setGrantError(null);
+      setSessionId(null);
+      setAnalysis(null);
+      setCopilotResult(null);
+      setManualDraft(null);
+      setReviewScenario(null);
+      setCompleted(new Set());
+      setVisited(new Set(["dashboard"]));
+      setTab("dashboard");
+    }
+    setConsentOpen(true);
   };
 
   const grantConsent = async () => {
+    if (consented) {
+      setConsentOpen(false);
+      goTo("forecast", true);
+      return;
+    }
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     setGranting(true);
     setGrantError(null);
-    const target = smeId;
     try {
-      await api.grantConsent(target);
-      if (smeRef.current === target) setConsented(true);
-    } catch (err) {
-      if (smeRef.current === target) setGrantError(err);
+      await api.grantConsent(smeId);
+      setConsented(true);
+      complete("dashboard");
+      setConsentOpen(false);
+      goTo("forecast", true);
+    } catch (error) {
+      setGrantError(error);
     } finally {
+      requestInFlight.current = false;
       setGranting(false);
     }
   };
 
-  const goConsent = () => goTo("dashboard");
-  const smeDirty = smeDraft.trim().toUpperCase() !== smeId;
+  const sendToReview = (result: StressResult) => {
+    setReviewScenario(result.scenario);
+    complete("stress");
+    goTo("review");
+    if (!window.matchMedia("(min-width: 1281px)").matches) setCopilotOpen(false);
+  };
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              <span />
+    <div className={["enterprise-shell", collapsed && "sidebar-collapsed", showCopilot && "copilot-open"].filter(Boolean).join(" ")}>
+      <aside className="workspace-sidebar">
+        <button type="button" className="workspace-brand" aria-label={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"}
+          title={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"} aria-expanded={!collapsed}
+          aria-controls="workspace-navigation" onClick={() => setCollapsed((current) => !current)}>
+          <span className="workspace-logo"><Landmark size={21} strokeWidth={1.8} /></span>
+          <span className="sidebar-copy"><strong>IuuS</strong><span>VPBank workspace</span></span>
+          {!collapsed && (
+            <span className="workspace-brand-indicator" aria-hidden="true">
+              <PanelLeftClose size={16} />
             </span>
-            <span className="brand-name">VPBank</span>
-            <span className="brand-divider" aria-hidden="true" />
-            <span className="brand-product">
-              AI Working Capital Agent
-              <small>Trợ lý tư vấn vốn lưu động cho RM</small>
-            </span>
-          </div>
-          <form className="sme-switch" onSubmit={applySme}>
-            <label htmlFor="sme-id">Hồ sơ SME</label>
-            <input
-              id="sme-id"
-              list="demo-smes"
-              value={smeDraft}
-              onChange={(e) => setSmeDraft(e.target.value)}
-              placeholder="VD: SME0009"
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <datalist id="demo-smes">
-              {DEMO_SMES.map((id) => (
-                <option key={id} value={id} />
-              ))}
-            </datalist>
-            <button type="submit" className="btn-light" disabled={!smeDirty}>
-              Mở hồ sơ
-            </button>
-          </form>
+          )}
+        </button>
+        <nav id="workspace-navigation" className="workspace-navigation" aria-label="Các bước tư vấn">
+          <p className="sidebar-copy nav-caption">QUY TRÌNH TƯ VẤN</p>
+          {TABS.map(({ id, label, icon: Icon }) => {
+            const locked = id !== "dashboard" && !consented;
+            return (
+              <button key={id} type="button" className={tab === id ? "workspace-link active" : "workspace-link"}
+                onClick={() => {
+                  goTo(id);
+                  if (window.matchMedia("(max-width: 900px)").matches) setCollapsed(true);
+                }} aria-label={label} aria-current={tab === id ? "step" : undefined}
+                title={locked ? label + " · Cần ghi nhận consent" : label}>
+                <Icon size={19} aria-hidden="true" />
+                <span className="sidebar-copy">{label}</span>
+                {completed.has(id) ? <Check className="nav-state" size={15} aria-label="Hoàn thành" />
+                  : locked ? <LockKeyhole className="nav-state" size={13} aria-label="Cần ghi nhận consent" /> : null}
+              </button>
+            );
+          })}
+        </nav>
+        <div className="workspace-sidebar-bottom">
+          <div className="sidebar-sandbox"><ShieldCheck size={18} /><span className="sidebar-copy">Môi trường mô phỏng</span></div>
+          <div className="sidebar-user"><span className="rm-avatar">RM</span><div className="sidebar-copy"><strong>RM Demo</strong><span>Quan hệ khách hàng SME</span></div></div>
+        </div>
+      </aside>
+
+      <header className="workspace-topbar">
+        <div className="workspace-breadcrumb" aria-label="Vị trí hiện tại"><span>Workspace</span><ChevronRight size={14} /><strong>{TABS[tabIndex].label}</strong></div>
+        <div className="workspace-context">
+          {profile && <span className="top-meta top-profile-name">{profile.name}</span>}
+          <span className="top-context-id">{smeId}</span>
+          <span className="top-meta"><span className="scope-token">{scope ?? "Chưa xác minh"}</span></span>
+          <span className={consented ? "top-consent recorded" : "top-consent"}><span />{consented ? "Đã có consent" : "Chưa có consent"}</span>
+          {sessionId && <span className="top-meta revision-chip" title={sessionId}>Có phiên review</span>}
+          {tab === "stress" && <button type="button" className="copilot-toggle" aria-expanded={showCopilot} aria-controls="workspace-copilot" onClick={() => setCopilotOpen(!copilotOpen)}>
+            <Sparkles size={16} /><span>Trợ lý Stress-test</span>
+          </button>}
+          <span className="rm-avatar top-avatar" title="RM Demo">RM</span>
         </div>
       </header>
 
-      <div className="context-bar">
-        <div className="context-inner">
-          <span>
-            Đang làm việc với <strong>{smeId}</strong>
-          </span>
-          {consented ? (
-            <span className="badge ok">✓ Đã có consent dữ liệu</span>
-          ) : (
-            <span className="badge warn">Chưa có consent</span>
-          )}
-          {sessionId && <span className="badge info">Phiên review {sessionId}</span>}
-        </div>
-      </div>
-
-      <nav className="stepper" aria-label="Các bước tư vấn">
-        <ol>
-          {TABS.map((t, i) => {
-            const done = t.id === "dashboard" ? consented : false;
-            const state = tab === t.id ? "active" : done ? "done" : "";
-            return (
-              <li key={t.id}>
-                <button
-                  type="button"
-                  className={`step ${state}`}
-                  aria-current={tab === t.id ? "step" : undefined}
-                  title={`${t.label}: ${t.hint}`}
-                  onClick={() => goTo(t.id)}
-                >
-                  <span className="step-num">{done && tab !== t.id ? "✓" : i + 1}</span>
-                  <span className="step-text">
-                    <span className="step-label">{t.label}</span>
-                    <span className="step-hint">{t.hint}</span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </nav>
-
-      <main className="content">
-        {tab !== "dashboard" && !consented && (
-          <Notice
-            tone="warn"
-            title={`Chưa ghi nhận consent cho ${smeId}`}
-            action={
-              <button type="button" onClick={() => void grantConsent()} disabled={granting}>
-                {granting ? <Spinner label="Đang ghi nhận..." /> : "Ghi nhận consent ngay"}
-              </button>
-            }
-          >
-            Hệ thống cần khách hàng đồng ý chia sẻ dữ liệu CIC, Core Banking và hóa đơn điện tử
-            trước khi phân tích.
-          </Notice>
-        )}
-        {tab !== "dashboard" && grantError !== null && <ErrorNotice error={grantError} />}
-
-        {visited.has("dashboard") && (
+      <main className="workspace-main">
+        <div className="workspace-screen" key={smeId}>
           <div hidden={tab !== "dashboard"}>
-            <Dashboard
-              smeId={smeId}
-              consented={consented}
-              granting={granting}
-              grantError={grantError}
-              onGrant={grantConsent}
-              onStart={() => goTo("forecast")}
-            />
+            <Dashboard smeId={smeId} consented={consented} onOpen={openProfile} />
           </div>
-        )}
-        {visited.has("forecast") && (
-          <div hidden={tab !== "forecast"}>
-            <Forecast smeId={smeId} consented={consented} onGoConsent={goConsent} />
-          </div>
-        )}
-        {visited.has("diagnosis") && (
-          <div hidden={tab !== "diagnosis"}>
-            <Diagnosis smeId={smeId} consented={consented} onGoConsent={goConsent} />
-          </div>
-        )}
-        {visited.has("options") && (
-          <div hidden={tab !== "options"}>
-            <Options smeId={smeId} consented={consented} onGoConsent={goConsent} />
-          </div>
-        )}
-        {visited.has("stress") && (
-          <div hidden={tab !== "stress"}>
-            <StressTest smeId={smeId} consented={consented} onGoConsent={goConsent} />
-          </div>
-        )}
-        {visited.has("review") && (
-          <div hidden={tab !== "review"}>
-            <Review
-              smeId={smeId}
-              sessionId={sessionId}
-              onSession={setSessionId}
-              onGoConsent={goConsent}
-            />
-          </div>
-        )}
-
-        <div className="step-nav">
-          {tabIndex > 0 ? (
-            <button type="button" className="btn-secondary" onClick={() => goTo(TABS[tabIndex - 1].id)}>
-              ← {TABS[tabIndex - 1].label}
-            </button>
-          ) : (
-            <span />
-          )}
-          {tabIndex < TABS.length - 1 && (
-            <button type="button" onClick={() => goTo(TABS[tabIndex + 1].id)}>
-              Tiếp: {TABS[tabIndex + 1].label} →
-            </button>
-          )}
+          {visited.has("forecast") && <div hidden={tab !== "forecast"}>
+            <Forecast smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onDiagnosis={() => goTo("diagnosis")} onComplete={() => complete("forecast")} />
+          </div>}
+          {visited.has("diagnosis") && <div hidden={tab !== "diagnosis"}>
+            <Diagnosis smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onComplete={() => complete("diagnosis")} />
+          </div>}
+          {visited.has("options") && <div hidden={tab !== "options"}>
+            <Options smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onResult={(data) => { if (smeRef.current === smeId) { setAnalysis(data); complete("options"); } }} />
+          </div>}
+          {visited.has("stress") && <div hidden={tab !== "stress"}>
+            <StressTest smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)}
+              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview} onComplete={() => complete("stress")} />
+          </div>}
+          {visited.has("review") && <div hidden={tab !== "review"}>
+            <Review smeId={smeId} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
+              onGoConsent={() => setConsentOpen(true)} scenarioDraft={reviewScenario} onPublished={() => complete("review")} onDirtyChange={setReviewDirty} />
+          </div>}
         </div>
+        {tabIndex > 0 && <div className="workspace-actions">
+          <button type="button" className="btn-secondary" onClick={() => goTo(TABS[tabIndex - 1].id)}><ArrowLeft size={16} /> {TABS[tabIndex - 1].label}</button>
+          {tabIndex < TABS.length - 1 && <button type="button" onClick={() => goTo(TABS[tabIndex + 1].id)}>{TABS[tabIndex + 1].label} <ArrowRight size={16} /></button>}
+        </div>}
+        <footer className="workspace-disclaimer"><ShieldCheck size={15} /> {DISCLAIMER}</footer>
       </main>
 
-      <footer className="footer">
-        <div className="footer-inner">
-          <strong>Lưu ý:</strong> {DISCLAIMER}
+      {visited.has("stress") && <div id="workspace-copilot" className="workspace-copilot" hidden={!showCopilot}>
+        <Copilot key={smeId} smeId={smeId} onClose={() => setCopilotOpen(false)}
+          onStress={(result) => { setCopilotResult(result); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }}
+          onManual={(draft) => { setManualDraft(draft); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }}
+          onReview={sendToReview} />
+      </div>}
+
+      {pendingProfile && <Drawer title="Đổi hồ sơ đang xử lý" onClose={() => setPendingProfile(null)}>
+        <p>Phiên RM Review của {smeId} có nội dung đang sửa. Các thay đổi chưa lưu sẽ mất khi mở hồ sơ {pendingProfile}.</p>
+        <div className="actions">
+          <button type="button" className="btn-secondary" onClick={() => setPendingProfile(null)}>Tiếp tục sửa</button>
+          <button type="button" onClick={() => { openProfile(pendingProfile, true); setPendingProfile(null); }}>Chuyển hồ sơ</button>
         </div>
-      </footer>
+      </Drawer>}
+      {consentOpen && <Drawer title="Quyền truy cập hồ sơ" onClose={() => { if (!granting) setConsentOpen(false); }}>
+        <div className="drawer-context"><Building2 size={20} /><div><strong>{profile?.name ?? smeId}</strong><p>{smeId} {scope && " · " + scope}</p></div></div>
+        <dl className="drawer-facts">
+          <div><dt>Phạm vi tư vấn</dt><dd>{scope ?? "Đối chiếu khi phân tích hồ sơ"}</dd></div>
+          <div><dt>Trạng thái ủy quyền</dt><dd>{consented ? "Đã ghi nhận trong phiên" : "Chưa ghi nhận trong phiên"}</dd></div>
+          <div><dt>Mục đích</dt><dd>Phân tích dòng tiền, đối chiếu điều kiện vay và kiểm tra nguồn trả nợ.</dd></div>
+        </dl>
+        <h3>Nguồn dữ liệu được phép</h3>
+        <ul className="drawer-scopes">{Object.values(SCOPE).map((label) => <li key={label}><ShieldCheck size={18} />{label}</li>)}</ul>
+        <p className="muted">Trong môi trường mô phỏng, RM ghi nhận xác nhận đã có sự đồng ý của khách hàng.</p>
+        {grantError !== null && <ErrorNotice error={grantError} />}
+        <div className="drawer-actions"><button type="button" onClick={() => void grantConsent()} disabled={granting}>
+          {granting ? <Spinner label="Đang ghi nhận..." /> : consented ? "Mở dự báo" : "Xác nhận consent và bắt đầu"} <ArrowRight size={17} />
+        </button></div>
+      </Drawer>}
     </div>
   );
 }

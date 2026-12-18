@@ -1,11 +1,13 @@
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { ArrowRight } from "lucide-react";
+import CashflowChart from "../components/CashflowChart";
 import {
   api,
   fmtDate,
   fmtVnd,
   fmtVndFull,
   Analysis,
-  ChatResponse,
+  CashflowForecast,
   ScenarioTrace,
   StressPresetResult,
   StressResult,
@@ -26,6 +28,10 @@ interface Props {
   smeId: string;
   consented: boolean;
   onGoConsent: () => void;
+  copilotResult: StressResult | null;
+  manualDraft: { invoiceId: string | null; days: number } | null;
+  onReview: (result: StressResult) => void;
+  onComplete: () => void;
 }
 
 /** Signed delta; `higherIsBetter` decides whether an increase is shown as good or bad. */
@@ -41,12 +47,13 @@ function Delta({ value, higherIsBetter }: { value: number; higherIsBetter: boole
 }
 
 function Verdict({ result }: { result: StressResult }) {
+  if (result.mapping_status === "horizon_exceeded") return <span className="badge warn lg">Chưa xác minh</span>;
   if (result.repayment_broken) return <span className="badge danger lg">✕ Đứt nguồn trả nợ</span>;
   if (result.risk_increased) return <span className="badge warn lg">! Rủi ro tăng</span>;
   return <span className="badge ok lg">✓ Nguồn trả nợ an toàn</span>;
 }
 
-export default function StressTest({ smeId, consented, onGoConsent }: Props) {
+export default function StressTest({ smeId, consented, onGoConsent, copilotResult, manualDraft, onReview, onComplete }: Props) {
   const [candidates, setCandidates] = useState<string[]>([]);
   const [suggested, setSuggested] = useState<SuggestedScenario[]>([]);
   const [traces, setTraces] = useState<ScenarioTrace[]>([]);
@@ -54,10 +61,9 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
   const [days, setDays] = useState(14);
   const [result, setResult] = useState<StressResult | null>(null);
   const [presets, setPresets] = useState<StressPresetResult | null>(null);
-  const [question, setQuestion] = useState("");
-  const [chatReply, setChatReply] = useState<ChatResponse | null>(null);
+  const [baseline, setBaseline] = useState<CashflowForecast | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [loading, setLoading] = useState<"" | "chat" | "manual" | "presets" | "candidates">("");
+  const [loading, setLoading] = useState<"" | "manual" | "presets" | "candidates">("");
   const guard = useRequestGuard();
   const busy = loading !== "";
 
@@ -71,7 +77,7 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
       setSuggested(suggestions);
       setTraces(recentTraces);
       if (suggestions.length > 0) {
-        setCandidates(suggestions.map((s) => s.invoice_id));
+        setCandidates((current) => Array.from(new Set([...current, ...suggestions.map((s) => s.invoice_id)])));
         setInvoiceId((current) => current || suggestions[0].invoice_id);
       }
     } catch {
@@ -88,12 +94,47 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
     setDays(14);
     setResult(null);
     setPresets(null);
-    setQuestion("");
-    setChatReply(null);
     setError(null);
     setLoading("");
     if (consented) void refreshContext(smeId, ticket);
+    return () => guard.cancel();
   }, [smeId, consented]);
+
+  useEffect(() => {
+    if (!consented) return;
+    let active = true;
+    void api.forecast(smeId).then((value) => {
+      if (active) setBaseline(value);
+    }).catch(() => {
+      if (active) setBaseline(null);
+    });
+    return () => { active = false; };
+  }, [smeId, consented]);
+
+  useEffect(() => {
+    if (!copilotResult) return;
+    const scenario = copilotResult.scenario;
+    setCandidates((current) => Array.from(new Set([...current, scenario.invoice_id])));
+    setInvoiceId(scenario.invoice_id);
+    setDays(scenario.delay_days);
+    setResult(copilotResult);
+    setPresets(null);
+    setError(null);
+    onComplete();
+  }, [copilotResult]);
+
+  useEffect(() => {
+    if (!manualDraft) return;
+    if (manualDraft.invoiceId) {
+      const id = manualDraft.invoiceId;
+      setCandidates((current) => Array.from(new Set([...current, id])));
+      setInvoiceId(id);
+    }
+    setDays(manualDraft.days);
+    setResult(null);
+    setPresets(null);
+    setError(null);
+  }, [manualDraft]);
 
   const loadCandidates = async () => {
     const ticket = guard.next();
@@ -121,7 +162,7 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
     setPresets(null);
     try {
       const data = await api.stressTest(smeId, targetInvoice, targetDays);
-      if (guard.isCurrent(ticket)) setResult(data);
+      if (guard.isCurrent(ticket)) { setResult(data); onComplete(); }
     } catch (e) {
       if (guard.isCurrent(ticket)) {
         setError(e);
@@ -140,7 +181,9 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
       const data = await api.stressPresets(smeId, invoiceId || undefined);
       if (!guard.isCurrent(ticket)) return;
       setPresets(data);
-      setResult(data.results[data.results.length - 1] ?? null);
+      const selectedPreset = data.results.find((item) => item.scenario.delay_days === days) ?? data.results[0];
+      setResult(selectedPreset ?? null);
+      if (selectedPreset) { setDays(selectedPreset.scenario.delay_days); onComplete(); }
       if (data.invoice_id) setInvoiceId(data.invoice_id);
     } catch (e) {
       if (guard.isCurrent(ticket)) {
@@ -152,42 +195,7 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
     }
   };
 
-  const ask = async (promptOverride?: string) => {
-    const prompt = (promptOverride ?? question).trim();
-    if (!prompt) return;
-    if (promptOverride) setQuestion(promptOverride);
-    const ticket = guard.next();
-    setLoading("chat");
-    setError(null);
-    try {
-      const reply = await api.chat(smeId, prompt);
-      if (!guard.isCurrent(ticket)) return;
-      setChatReply(reply);
-      if (reply.stress_result) {
-        setResult(reply.stress_result);
-        setPresets(null);
-      }
-      try {
-        const recent = await api.advisoryTraces(smeId, 8);
-        if (guard.isCurrent(ticket)) setTraces(recent);
-      } catch {
-        // Keep chat result even if trace refresh fails.
-      }
-    } catch (e) {
-      if (guard.isCurrent(ticket)) setError(e);
-    } finally {
-      if (guard.isCurrent(ticket)) setLoading("");
-    }
-  };
-
-  const onAsk = (e: FormEvent) => {
-    e.preventDefault();
-    void ask();
-  };
-
   const comp = result?.comparison ?? null;
-  const fallback = chatReply?.manual_fallback ?? null;
-  const mode = chatReply ? (chatReply.trace_mode ?? (chatReply.llm_used ? "llm" : "fallback")) : "";
 
   return (
     <section className="screen">
@@ -198,74 +206,8 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
       />
 
       <div className="card">
-        <h3>Hỏi trợ lý AI</h3>
-        {suggested.length > 0 && (
-          <div className="chip-row" aria-label="Câu hỏi gợi ý">
-            {suggested.map((item) => (
-              <button
-                key={`${item.invoice_id}-${item.delay_days}`}
-                type="button"
-                className="chip"
-                disabled={busy}
-                onClick={() => void ask(item.prompt)}
-                title={item.prompt}
-              >
-                {item.label} · {fmtVnd(item.amount_vnd)}
-              </button>
-            ))}
-          </div>
-        )}
-        <form className="ask-row" onSubmit={onAsk}>
-          <input
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="VD: Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?"
-            aria-label="Câu hỏi cho trợ lý AI"
-          />
-          <button type="submit" disabled={busy || !question.trim()}>
-            {loading === "chat" ? <Spinner label="Đang trả lời..." /> : "Hỏi"}
-          </button>
-        </form>
-        {chatReply && (
-          <div className="reply-card">
-            <div className="tag-row">
-              <span className="badge info">{textOf(CHAT_ACTION, chatReply.action)}</span>
-              <span className="badge neutral">{mode === "llm" ? "AI (LLM)" : "Luật dự phòng"}</span>
-              {chatReply.trace_status && chatReply.trace_status !== "success" && (
-                <span className="badge warn">{chatReply.trace_status}</span>
-              )}
-              {chatReply.timed_out && <span className="badge warn">AI quá thời gian</span>}
-              {chatReply.trace_id && <span className="muted small">Mã truy vết {chatReply.trace_id}</span>}
-            </div>
-            <div className="reply">{chatReply.reply}</div>
-            {fallback && (
-              <Notice
-                tone="warn"
-                title="Có thể chạy thủ công"
-                action={
-                  fallback.suggested_invoice_id ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runManual(fallback.suggested_invoice_id ?? "", fallback.suggested_delay_days ?? 14)
-                      }
-                    >
-                      Chạy {fallback.suggested_invoice_id} chậm {fallback.suggested_delay_days} ngày
-                    </button>
-                  ) : undefined
-                }
-              >
-                {fallback.reason}
-              </Notice>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="card">
         <div className="card-head">
-          <h3>Tự chọn kịch bản</h3>
+          <h3>Kịch bản nguồn thu</h3>
           <button type="button" className="btn-secondary btn-sm" onClick={() => void loadCandidates()} disabled={busy}>
             {loading === "candidates" ? <Spinner label="Đang tải..." /> : "Tải danh sách khoản thu"}
           </button>
@@ -276,7 +218,7 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
           <div className="form-grid">
             <label className="field">
               <span>Khoản thu (hóa đơn)</span>
-              <select value={invoiceId} onChange={(e) => setInvoiceId(e.target.value)}>
+              <select value={invoiceId} onChange={(e) => { setInvoiceId(e.target.value); setResult(null); setPresets(null); }}>
                 {candidates.map((id) => (
                   <option key={id} value={id}>
                     {id}
@@ -309,6 +251,16 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
             </div>
           </div>
         )}
+        <div className="stress-presets segmented" aria-label="Kịch bản nhanh">
+          <button type="button" aria-pressed={!result} disabled={busy} onClick={() => setResult(null)}>Bình thường</button>
+          {[7, 14, 28].map((delay) => <button key={delay} type="button" aria-pressed={result?.scenario.delay_days === delay}
+            disabled={busy || !invoiceId} onClick={() => { setDays(delay); void runManual(invoiceId, delay); }}>+{delay} ngày</button>)}
+        </div>
+        {suggested.length > 0 && <details className="details">
+          <summary>Kịch bản gợi ý theo hồ sơ</summary>
+          <div className="actions">{suggested.map((item) => <button key={item.prompt} type="button" className="btn-secondary btn-sm" disabled={busy}
+            onClick={() => { setInvoiceId(item.invoice_id); setDays(item.delay_days); void runManual(item.invoice_id, item.delay_days); }}>{item.label}</button>)}</div>
+        </details>}
         <div className="divider" />
         <div className="inline-action">
           <div>
@@ -355,6 +307,11 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
 
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
 
+      {baseline && <div className="card forecast-chart-card">
+        <div className="card-head"><h3>{result ? "Dòng tiền trước và sau mô phỏng" : "Dòng tiền cơ sở"}</h3></div>
+        <CashflowChart baseline={baseline} simulated={result?.stressed_analysis.forecast} />
+      </div>}
+
       {result && (
         <div className="card card-primary">
           <div className="card-head">
@@ -367,8 +324,15 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
                 {fmtDate(result.scenario.original_date)} → {fmtDate(result.scenario.revised_date)}
               </span>
             </div>
-            <Verdict result={result} />
+            <div className="stress-review-action"><Verdict result={result} />
+              <button type="button" className="btn-secondary btn-sm" onClick={() => onReview(result)}>Đưa vào RM Review <ArrowRight size={15} /></button>
+            </div>
           </div>
+          {comp && <div className="forecast-funding">
+            <div><span>Nhu cầu cơ sở</span><strong><Money value={comp.baseline_funding_need_26w_vnd} precision={3} /></strong></div>
+            <div><span>Nhu cầu khi chậm thu</span><strong><Money value={comp.stressed_funding_need_26w_vnd} precision={3} /></strong></div>
+            <div><span>Chênh lệch</span><strong><Delta value={comp.funding_need_26w_delta_vnd} higherIsBetter={false} /></strong></div>
+          </div>}
           {result.mapping_status === "horizon_exceeded" && (
             <Notice tone="warn" title="Khoản thu bị đẩy ra ngoài tuần 26">
               Kịch bản chưa xác minh được; hệ thống không giả định tiền về sau kỳ dự báo.
@@ -417,10 +381,10 @@ export default function StressTest({ smeId, consented, onGoConsent }: Props) {
                   <tr>
                     <td>Nhu cầu vốn 26 tuần</td>
                     <td className="num">
-                      <Money value={comp.baseline_funding_need_26w_vnd} />
+                      <Money value={comp.baseline_funding_need_26w_vnd} precision={3} />
                     </td>
                     <td className="num">
-                      <Money value={comp.stressed_funding_need_26w_vnd} />
+                      <Money value={comp.stressed_funding_need_26w_vnd} precision={3} />
                     </td>
                     <td className="num">
                       <Delta value={comp.funding_need_26w_delta_vnd} higherIsBetter={false} />

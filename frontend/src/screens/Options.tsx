@@ -18,6 +18,7 @@ interface Props {
   smeId: string;
   consented: boolean;
   onGoConsent: () => void;
+  onResult: (result: Analysis) => void;
 }
 
 function pct(rate: number | null | undefined): string {
@@ -49,7 +50,7 @@ function ChecklistGroup({ title, items }: { title: string; items: ChecklistItem[
   );
 }
 
-export default function Options({ smeId, consented, onGoConsent }: Props) {
+export default function Options({ smeId, consented, onGoConsent, onResult }: Props) {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [creditFile, setCreditFile] = useState<CreditFile | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -65,6 +66,7 @@ export default function Options({ smeId, consented, onGoConsent }: Props) {
       const result = await api.analyze(smeId);
       if (!guard.isCurrent(ticket)) return;
       setAnalysis(result);
+      onResult(result);
       const product = result.top_option?.ma_san_pham;
       if (product) {
         try {
@@ -97,6 +99,9 @@ export default function Options({ smeId, consented, onGoConsent }: Props) {
   const top = analysis?.top_option ?? null;
   const alt = analysis?.vpbank_alternative ?? null;
   const checklist = analysis?.checklist ?? [];
+  const peer = alt ?? analysis?.ranked_options.find((option) => option.ma_san_pham !== top?.ma_san_pham);
+  const noBorrow = analysis?.decision === "do_not_borrow_structural" || analysis?.decision === "defer_and_restructure"
+    || analysis?.decision === "no_feasible_credit" || analysis?.decision === "no_action" || analysis?.decision === "monitor_buffer";
 
   return (
     <section className="screen">
@@ -151,11 +156,30 @@ export default function Options({ smeId, consented, onGoConsent }: Props) {
             </Notice>
           )}
 
+          {top && peer && (
+            <div className="card comparison-card">
+              <div className="card-head"><h3>So sánh trực tiếp</h3><span className="muted small">Kết quả sàng lọc</span></div>
+              <div className="table-wrap"><table className="table option-comparison">
+                <thead><tr><th>Tiêu chí</th><th>{top.ma_san_pham}<small>{top.nha_cung_cap}</small></th><th>{peer.ma_san_pham}<small>{peer.nha_cung_cap}</small></th></tr></thead>
+                <tbody>
+                  <tr><th>Số tiền định cỡ</th><td><Money value={top.amount_vnd} /></td><td><Money value={peer.amount_vnd} /></td></tr>
+                  <tr><th>Thời gian dùng vốn</th><td>{top.days_used ? top.days_used + " ngày" : "—"}</td><td>{peer.days_used ? peer.days_used + " ngày" : "—"}</td></tr>
+                  <tr><th>Chi phí ước tính</th><td><Money value={top.estimated_cost_vnd} /></td><td><Money value={peer.estimated_cost_vnd} /></td></tr>
+                  <tr><th>Chênh lệch chi phí</th><td>Mốc so sánh</td><td>{peer.estimated_cost_vnd !== null && top.estimated_cost_vnd !== null ? <Money value={peer.estimated_cost_vnd - top.estimated_cost_vnd} /> : "—"}</td></tr>
+                  <tr><th>Nguồn trả</th><td>{top.repayment_sources.length} nguồn</td><td>{peer.repayment_sources.length} nguồn</td></tr>
+                  <tr><th>Khả thi</th><td>{top.ready ? "Đạt kiểm tra" : "Có điều kiện"}</td><td>{peer.ready ? "Đạt kiểm tra" : "Có điều kiện"}</td></tr>
+                </tbody>
+              </table></div>
+            </div>
+          )}
+          {noBorrow && <Notice tone="warn" title="Phương án sàng lọc chỉ để RM đối chiếu">
+            Kết luận của hồ sơ chưa đề xuất khoản vay.
+          </Notice>}
           {top ? (
             <div className="card card-primary">
               <div className="card-head">
                 <div>
-                  <span className="eyebrow">Phương án dẫn đầu</span>
+                  <span className="eyebrow">{noBorrow ? "Phương án tham chiếu" : "Phương án dẫn đầu"}</span>
                   <h3>
                     {top.ten_san_pham} <span className="muted">({top.ma_san_pham})</span>
                   </h3>
@@ -167,7 +191,7 @@ export default function Options({ smeId, consented, onGoConsent }: Props) {
                 </div>
               </div>
               <div className="metrics">
-                <Metric label="Số tiền đề xuất" value={<Money value={top.amount_vnd} />} tone="ok" />
+                <Metric label="Số tiền định cỡ" value={<Money value={top.amount_vnd} />} tone={!noBorrow && top.ready ? "ok" : "neutral"} />
                 <Metric label="Chi phí ước tính" value={<Money value={top.estimated_cost_vnd} />} />
                 <Metric label="Lãi suất" value={pct(top.annual_rate)} />
                 <Metric
