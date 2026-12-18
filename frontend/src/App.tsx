@@ -33,6 +33,8 @@ export default function App() {
   const [smeId, setSmeId] = useState("SME0009");
   const [consented, setConsented] = useState(false);
   const [granting, setGranting] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [revoking, setRevoking] = useState(false);
   const [grantError, setGrantError] = useState<unknown>(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(() => window.matchMedia("(min-width: 1281px)").matches);
@@ -92,6 +94,7 @@ export default function App() {
       smeRef.current = normalized;
       setSmeId(normalized);
       setConsented(false);
+      setRevoked(false);
       setGrantError(null);
       setSessionId(null);
       setAnalysis(null);
@@ -118,6 +121,7 @@ export default function App() {
     try {
       await api.grantConsent(smeId);
       setConsented(true);
+      setRevoked(false);
       complete("dashboard");
       setConsentOpen(false);
       goTo("diagnosis", true);
@@ -126,6 +130,30 @@ export default function App() {
     } finally {
       requestInFlight.current = false;
       setGranting(false);
+    }
+  };
+
+  const revokeConsent = async () => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    setRevoking(true);
+    setGrantError(null);
+    try {
+      const records = await api.listConsents(smeId);
+      for (const record of records) {
+        if (!record.revoked) await api.revokeConsent(smeId, record.consent_id);
+      }
+      setConsented(false);
+      setRevoked(true);
+      setCompleted(new Set());
+      setVisited(new Set(["dashboard"]));
+      setSessionId(null);
+      setTab("dashboard");
+    } catch (error) {
+      setGrantError(error);
+    } finally {
+      requestInFlight.current = false;
+      setRevoking(false);
     }
   };
 
@@ -198,7 +226,8 @@ export default function App() {
       <main className="workspace-main">
         <div className="workspace-screen" key={smeId}>
           <div hidden={tab !== "dashboard"}>
-            <Dashboard smeId={smeId} consented={consented} onOpen={openProfile} />
+            <Dashboard smeId={smeId} consented={consented} revoked={revoked} revoking={revoking}
+              scope={scope} error={consented || revoked ? grantError : null} onOpen={openProfile} onRevoke={() => void revokeConsent()} />
           </div>
           {visited.has("forecast") && <div hidden={tab !== "forecast"}>
             <Forecast smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onDiagnosis={() => goTo("diagnosis")} onComplete={() => complete("forecast")} />
