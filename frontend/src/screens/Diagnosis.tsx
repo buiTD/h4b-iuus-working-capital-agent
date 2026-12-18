@@ -105,7 +105,7 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
 
   return (
     <section className="screen">
-      <ScreenHeader step={3} title="Chẩn đoán và tối ưu" description="Kiểm tra nguyên nhân thiếu vốn và thử các giải pháp phi tín dụng."
+      <ScreenHeader step={2} title="Phân tích và tối ưu" description="Kiểm tra nguyên nhân thiếu vốn và thử các giải pháp phi tín dụng."
         actions={<button type="button" onClick={() => void run()} disabled={loading || optimizing}>{loading ? <Spinner label="Đang phân tích" /> : report ? "Chẩn đoán lại" : "Chẩn đoán"}</button>} />
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
       {loading && !report && <div className="skeleton" />}
@@ -144,6 +144,7 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
 
         <div className="card simulator">
           <div className="card-head"><div><h3>Mô phỏng phi tín dụng</h3><p className="muted">Chọn giả định rồi chạy lại bằng engine.</p></div><SlidersHorizontal size={19} /></div>
+          <p className="rm-hint warn"><strong>Lưu ý quyền thương lượng:</strong> thu sớm công nợ hoặc giãn nợ NCC chỉ khả thi khi doanh nghiệp có quyền thương lượng. Bán cho nhà máy lớn hoặc lịch trả cố định thì thường không khả thi, nên RM cần xác nhận với buyer/NCC trước khi đưa vào kế hoạch.</p>
           <div className="simulator-grid">
             <div className="sim-controls">
               {report.levers.length === 0 && <p className="muted">Hồ sơ chưa có đòn bẩy phi tín dụng phù hợp.</p>}

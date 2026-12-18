@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { ArrowDownRight, ArrowRight, Building2, Database, Search, ShieldCheck } from "lucide-react";
+import { ArrowDownRight, ArrowRight, Building2, Database, Search, ShieldCheck, ShieldOff } from "lucide-react";
 import { fmtDate } from "../api";
 import { ErrorNotice, Notice, Spinner } from "../components/ui";
 import { DEMO_PROFILES } from "../workspace";
@@ -12,11 +12,25 @@ interface Health {
   table_counts?: Record<string, number>;
 }
 
-export default function Dashboard({ smeId, consented, onOpen }: {
+const CONSENT_SCOPES = [
+  { code: "cic", label: "CIC", hint: "Lịch sử tín dụng" },
+  { code: "core_banking", label: "Core Banking", hint: "Tài khoản, sao kê" },
+  { code: "e_invoice", label: "Hóa đơn điện tử", hint: "Hóa đơn đầu ra / đầu vào" },
+] as const;
+
+export default function Dashboard({ smeId, consented, revoked, revoking, scope, error: consentError, onOpen, onRevoke }: {
   smeId: string;
   consented: boolean;
+  revoked: boolean;
+  revoking: boolean;
+  scope?: string;
+  error: unknown;
   onOpen: (id: string) => void;
+  onRevoke: () => void;
 }) {
+  const consentState = consented ? "granted" : revoked ? "revoked" : "missing";
+  const consentLabel = { granted: "Đã cấp (granted)", revoked: "Đã thu hồi (revoked)", missing: "Chưa có (missing)" }[consentState];
+  const consentTone = { granted: "ok", revoked: "danger", missing: "warn" }[consentState];
   const [search, setSearch] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -63,6 +77,32 @@ export default function Dashboard({ smeId, consented, onOpen }: {
           <span className="hero-graphic-main"><Building2 size={45} strokeWidth={1.25} /></span>
           <span className="hero-graphic-top"><ShieldCheck size={22} strokeWidth={1.7} /></span>
           <span className="hero-graphic-bottom"><ArrowDownRight size={23} strokeWidth={1.7} /></span>
+        </div>
+      </div>
+
+      <div className="card consent-card" aria-label="Trạng thái consent">
+        <div className="card-head">
+          <div>
+            <h3>Consent và phạm vi · {smeId}</h3>
+            <p className="muted">Chưa có consent hợp lệ thì mọi bước phân tích bị chặn (CONSENT_REQUIRED). Thu hồi consent sẽ đóng cổng ngay.</p>
+          </div>
+          <span className={"badge lg " + consentTone}>{consentLabel}</span>
+        </div>
+        <div className="consent-badges">
+          {CONSENT_SCOPES.map((item) => (
+            <span key={item.code} className={"badge " + (consented ? "ok" : "neutral")} title={item.hint}>
+              <ShieldCheck size={13} /> {item.code} · {item.label}
+            </span>
+          ))}
+          <span className="badge info" title="Phạm vi tư vấn khóa theo hồ sơ">Phạm vi tư vấn: {scope ?? "chưa xác minh"}</span>
+        </div>
+        <p className="rm-hint">Consent doanh nghiệp là văn bản ủy quyền pháp lý (TT39/2016, NĐ13/2023). MVP chỉ hiển thị trạng thái, chưa dựng workflow ký.</p>
+        {consentError !== null && <ErrorNotice error={consentError} />}
+        <div className="actions">
+          <button type="button" onClick={() => onOpen(smeId)} disabled={revoking}>{consented ? "Xem quyền truy cập" : "Cấp consent"}</button>
+          <button type="button" className="btn-danger" onClick={onRevoke} disabled={!consented || revoking}>
+            {revoking ? <Spinner label="Đang thu hồi" /> : <><ShieldOff size={15} /> Thu hồi consent</>}
+          </button>
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, ArrowRight, Building2, ChartNoAxesCombined, Check, ChevronRight,
-  ClipboardCheck, Columns3, FileSearch, Landmark, LockKeyhole, PanelLeftClose,
+  ClipboardCheck, Columns3, FileSearch, LockKeyhole, PanelLeftClose,
   ShieldCheck, Sparkles,
 } from "lucide-react";
 import { Analysis, api, DISCLAIMER, StressResult } from "./api";
@@ -15,12 +15,12 @@ import Options from "./screens/Options";
 import StressTest from "./screens/StressTest";
 import Review from "./screens/Review";
 import { SCOPE } from "./labels";
-import { DEMO_PROFILES, WorkspaceTab } from "./workspace";
+import { DEMO_PROFILES, RM_ACCOUNT, WorkspaceTab } from "./workspace";
 
 const TABS = [
   { id: "dashboard", label: "Hồ sơ & Consent", icon: Building2 },
+  { id: "diagnosis", label: "Phân tích & Tối ưu", icon: FileSearch },
   { id: "forecast", label: "Dự báo dòng tiền", icon: ChartNoAxesCombined },
-  { id: "diagnosis", label: "Chẩn đoán & Tối ưu", icon: FileSearch },
   { id: "options", label: "So sánh phương án", icon: Columns3 },
   { id: "stress", label: "Stress-test", icon: Activity },
   { id: "review", label: "RM duyệt", icon: ClipboardCheck },
@@ -33,6 +33,8 @@ export default function App() {
   const [smeId, setSmeId] = useState("SME0009");
   const [consented, setConsented] = useState(false);
   const [granting, setGranting] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [revoking, setRevoking] = useState(false);
   const [grantError, setGrantError] = useState<unknown>(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(() => window.matchMedia("(min-width: 1281px)").matches);
@@ -92,6 +94,7 @@ export default function App() {
       smeRef.current = normalized;
       setSmeId(normalized);
       setConsented(false);
+      setRevoked(false);
       setGrantError(null);
       setSessionId(null);
       setAnalysis(null);
@@ -108,7 +111,7 @@ export default function App() {
   const grantConsent = async () => {
     if (consented) {
       setConsentOpen(false);
-      goTo("forecast", true);
+      goTo("diagnosis", true);
       return;
     }
     if (requestInFlight.current) return;
@@ -118,14 +121,39 @@ export default function App() {
     try {
       await api.grantConsent(smeId);
       setConsented(true);
+      setRevoked(false);
       complete("dashboard");
       setConsentOpen(false);
-      goTo("forecast", true);
+      goTo("diagnosis", true);
     } catch (error) {
       setGrantError(error);
     } finally {
       requestInFlight.current = false;
       setGranting(false);
+    }
+  };
+
+  const revokeConsent = async () => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    setRevoking(true);
+    setGrantError(null);
+    try {
+      const records = await api.listConsents(smeId);
+      for (const record of records) {
+        if (!record.revoked) await api.revokeConsent(smeId, record.consent_id);
+      }
+      setConsented(false);
+      setRevoked(true);
+      setCompleted(new Set());
+      setVisited(new Set(["dashboard"]));
+      setSessionId(null);
+      setTab("dashboard");
+    } catch (error) {
+      setGrantError(error);
+    } finally {
+      requestInFlight.current = false;
+      setRevoking(false);
     }
   };
 
@@ -142,8 +170,8 @@ export default function App() {
         <button type="button" className="workspace-brand" aria-label={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"}
           title={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"} aria-expanded={!collapsed}
           aria-controls="workspace-navigation" onClick={() => setCollapsed((current) => !current)}>
-          <span className="workspace-logo"><Landmark size={21} strokeWidth={1.8} /></span>
-          <span className="sidebar-copy"><strong>IuuS</strong><span>VPBank workspace</span></span>
+          <span className="workspace-logo"><img src="/vpbank-logo.jpg" alt="VPBank" /></span>
+          <span className="sidebar-copy"><strong>VPBank</strong><span>IuuS · Trợ lý vốn lưu động</span></span>
           {!collapsed && (
             <span className="workspace-brand-indicator" aria-hidden="true">
               <PanelLeftClose size={16} />
@@ -171,7 +199,10 @@ export default function App() {
         </nav>
         <div className="workspace-sidebar-bottom">
           <div className="sidebar-sandbox"><ShieldCheck size={18} /><span className="sidebar-copy">Môi trường mô phỏng</span></div>
-          <div className="sidebar-user"><span className="rm-avatar">RM</span><div className="sidebar-copy"><strong>RM Demo</strong><span>Quan hệ khách hàng SME</span></div></div>
+          <div className="sidebar-user" title={"RM đang phụ trách: " + RM_ACCOUNT.name}>
+            <span className="rm-avatar online">{RM_ACCOUNT.initials}</span>
+            <div className="sidebar-copy"><strong>{RM_ACCOUNT.name}</strong><span>RM · {RM_ACCOUNT.code}</span><span>{RM_ACCOUNT.unit}</span></div>
+          </div>
         </div>
       </aside>
 
@@ -186,14 +217,17 @@ export default function App() {
           {tab === "stress" && <button type="button" className="copilot-toggle" aria-expanded={showCopilot} aria-controls="workspace-copilot" onClick={() => setCopilotOpen(!copilotOpen)}>
             <Sparkles size={16} /><span>Trợ lý Stress-test</span>
           </button>}
-          <span className="rm-avatar top-avatar" title="RM Demo">RM</span>
+          <span className="top-rm" title="RM phụ trách hồ sơ — được ghi vào audit trail">
+            <span className="rm-avatar">{RM_ACCOUNT.initials}</span><span><strong>{RM_ACCOUNT.name}</strong> <small>· {RM_ACCOUNT.code}</small></span>
+          </span>
         </div>
       </header>
 
       <main className="workspace-main">
         <div className="workspace-screen" key={smeId}>
           <div hidden={tab !== "dashboard"}>
-            <Dashboard smeId={smeId} consented={consented} onOpen={openProfile} />
+            <Dashboard smeId={smeId} consented={consented} revoked={revoked} revoking={revoking}
+              scope={scope} error={consented || revoked ? grantError : null} onOpen={openProfile} onRevoke={() => void revokeConsent()} />
           </div>
           {visited.has("forecast") && <div hidden={tab !== "forecast"}>
             <Forecast smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onDiagnosis={() => goTo("diagnosis")} onComplete={() => complete("forecast")} />

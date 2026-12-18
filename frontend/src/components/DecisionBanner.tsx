@@ -5,7 +5,7 @@ const BRANCH_STYLE: Record<string, string> = {
   "2": "branch-info",
   "3": "branch-warn",
   "4a": "branch-bad",
-  "4b": "branch-info",
+  "4b": "branch-orange",
 };
 
 export default function DecisionBanner({ branch }: { branch: DecisionBranch }) {
@@ -36,6 +36,9 @@ export default function DecisionBanner({ branch }: { branch: DecisionBranch }) {
           </dd>
         </div>
       </dl>
+      <p className="decision-evidence">
+        Bằng chứng: 120 / 968 (71,7%; trung vị 49 ngày, p90 75) / 262 (25 lỗ cơ cấu + 208 hồi phục chậm + 29 đáy sâu hơn). Nguồn: BRD §8.2, F7.
+      </p>
     </div>
   );
 }
