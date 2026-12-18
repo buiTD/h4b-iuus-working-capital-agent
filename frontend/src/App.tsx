@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, ArrowRight, Building2, ChartNoAxesCombined, Check, ChevronRight,
-  ClipboardCheck, Columns3, FileSearch, Landmark, LockKeyhole, PanelLeftClose,
+  ClipboardCheck, Columns3, FileSearch, LockKeyhole, PanelLeftClose,
   ShieldCheck, Sparkles,
 } from "lucide-react";
 import { Analysis, api, DISCLAIMER, StressResult } from "./api";
@@ -142,8 +142,8 @@ export default function App() {
         <button type="button" className="workspace-brand" aria-label={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"}
           title={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"} aria-expanded={!collapsed}
           aria-controls="workspace-navigation" onClick={() => setCollapsed((current) => !current)}>
-          <span className="workspace-logo"><Landmark size={21} strokeWidth={1.8} /></span>
-          <span className="sidebar-copy"><strong>IuuS</strong><span>VPBank workspace</span></span>
+          <span className="workspace-logo"><img src="/vpbank-logo.jpg" alt="VPBank" /></span>
+          <span className="sidebar-copy"><strong>VPBank</strong><span>IuuS · Trợ lý vốn lưu động</span></span>
           {!collapsed && (
             <span className="workspace-brand-indicator" aria-hidden="true">
               <PanelLeftClose size={16} />
