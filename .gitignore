@@ -20,6 +20,8 @@ htmlcov/
 *.sqlite3
 .pytest-tmp/
 *.db
+# Bundled read-only dataset for Vercel deployment
+!backend/data/working_capital.sqlite
 
 # Frontend / Node
 node_modules/
