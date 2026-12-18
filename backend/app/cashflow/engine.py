@@ -282,6 +282,11 @@ class CashflowAnalysisEngine:
             )
             for p in products
         ]
+        if scenario_info and scenario_info.horizon_exceeded:
+            for option in evaluations:
+                if option.ready:
+                    option.ready = False
+                    option.risk_note = "Khoản thu nằm ngoài 26 tuần. Cần thêm dữ liệu để xác minh."
         eligible = sorted((o for o in evaluations if o.eligible), key=_option_rank)
         ineligible = [o for o in evaluations if not o.eligible]
         top = eligible[0] if eligible and flow.funding_need_26w_vnd > 0 else None
@@ -330,7 +335,9 @@ class CashflowAnalysisEngine:
         )
 
         decision = "defer_and_restructure"
-        if flow.funding_need_26w_vnd <= 0:
+        if scenario_info and scenario_info.horizon_exceeded:
+            decision = "insufficient_evidence"
+        elif flow.funding_need_26w_vnd <= 0:
             decision = "no_action"
         elif not flow.first_negative_week:
             decision = "monitor_buffer"
@@ -510,7 +517,8 @@ class CashflowAnalysisEngine:
             and residual == 0
             and payoff is not None
             and repay_feasible
-            and coverage >= COVERAGE_SHORTLIST
+            and amount >= flow.funding_need_26w_vnd
+            and bool(sources)
             and not beyond_tenor
         )
         est_days = min(90, tenor)
@@ -518,6 +526,7 @@ class CashflowAnalysisEngine:
 
         breach_after_payoff = False
         recovers_26 = True
+        negative_after_financing = False
         if payoff is not None and cost is not None:
             adjusted = []
             for w in flow.weeks:
@@ -534,10 +543,11 @@ class CashflowAnalysisEngine:
             ]
             breach_after_payoff = any(b < flow.safety_buffer_vnd for b in post_payoff)
             recovers_26 = bool(adjusted) and adjusted[-1] >= flow.safety_buffer_vnd
-            if breach_after_payoff and not recovers_26:
+            negative_after_financing = any(b < 0 for b in adjusted)
+            if negative_after_financing or (breach_after_payoff and not recovers_26):
                 ready = False
 
-        if payoff is None:
+        if payoff is None or not sources:
             sources = sources[:3]
             risk = "Thiếu nguồn hoặc số dư trả nợ sau tất toán"
         elif beyond_tenor:
@@ -549,6 +559,10 @@ class CashflowAnalysisEngine:
             risk = "Giải ngân trễ"
         elif residual:
             risk = "Chưa phủ đủ đáy thiếu hụt"
+        elif amount < flow.funding_need_26w_vnd:
+            risk = "Chưa phủ đủ nhu cầu vốn, cần xác nhận nguồn bổ sung"
+        elif negative_after_financing:
+            risk = "Số dư vẫn âm trong kỳ khi tính cả giải ngân và tất toán"
         elif breach_after_payoff and not recovers_26:
             risk = "Thủng buffer sau tất toán và không phục hồi; cần RM xem xét giảm thiểu"
         elif breach_after_payoff:

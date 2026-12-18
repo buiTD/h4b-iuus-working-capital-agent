@@ -17,6 +17,9 @@ Nguyên tắc chung:
 | POST | `/api/v1/consent` | Ghi consent `{sme_id, scopes[], granted_by, channel?, note?}` → `201` |
 | GET | `/api/v1/consent/{sme_id}` | Liệt kê consent của một SME |
 | POST | `/api/v1/consent/{sme_id}/{consent_id}/revoke` | Thu hồi consent theo `sme_id`; các bước duyệt/xuất bản tiếp theo sẽ trả `403 CONSENT_REQUIRED` |
+| POST | `/api/v1/consent/{sme_id}/revoke` | Thu hồi mọi consent đang hiệu lực của hồ sơ trong một giao dịch. Trả `revoked_count` |
+
+Consent và thời điểm thu hồi lưu trong SQLite ứng dụng `H4B_APP_DB`.
 
 Scopes: `cic`, `core_banking`, `e_invoice`.
 
@@ -46,6 +49,10 @@ Scopes: `cic`, `core_banking`, `e_invoice`.
 | GET | `/api/v1/diagnosis/{sme_id}` | `core_banking`+`e_invoice` | Chẩn đoán nguyên nhân (BR-03) + nhãn chuẩn `pain_codes` P01–P16, `payroll_urgency`, `anchor_buyers` + đề xuất đòn bẩy phi tín dụng |
 | POST | `/api/v1/diagnosis/{sme_id}/optimize` | `core_banking`+`e_invoice` | Mô phỏng đòn bẩy: `{levers: [{lever, invoice_ids?, discount_pct?, bill_ids?, extra_days?, amount_vnd?}]}` → nhu cầu trước/sau (BR-04) |
 
+Mỗi hóa đơn hoặc khoản phải trả chỉ được áp dụng một lần. Nguồn trùng, quá hạn với đòn bẩy
+giãn nợ, hoặc không đối chiếu được với dòng tiền gốc trả `422`. API trả `delta_vnd` bằng nhu cầu
+sau trừ nhu cầu trước và `payables_after_horizon` cho khoản còn phải trả sau tuần 26.
+
 Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financing`, `defer_and_restructure`, `partial_financing` (45–70% coverage, phần thiếu vốn chủ), `no_feasible_credit` (<45% hoặc không có sản phẩm đủ điều kiện), `do_not_borrow_structural`.
 
 `decision_branch` (BR-02, §8.2): nhánh `1` (không cần vốn), `2` (lỗ hổng trễ tuần 14–26), `3` (lỗ hổng ngắn hạn, kỳ hạn 45–180 ngày; `monitoring_only=true` khi chỉ thủng buffer), `4a` (kéo dài + lỗ cơ cấu), `4b` (kéo dài + có lãi, kỳ hạn 270–365 ngày; `subgroup` = `recover_slowly`/`dip_deeper`).
@@ -67,6 +74,12 @@ Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financ
 | POST | `/api/v1/stress-test/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Body `{invoice_id, delay_days 1-28}` → tính lại 26 tuần một lần, trả về so sánh trước/sau (`comparison`: đáy số dư, tuần âm đầu, nhu cầu vốn 13w/26w, nguồn trả), `repayment_broken`, `risk_increased`, `mapping_status` (`verified` / `horizon_exceeded` khi khoản thu dịch chuyển vượt tuần 26 — kịch bản unverified), danh sách `affected_repayment_sources`, phương án phi tín dụng ưu tiên (`non_credit_alternatives` khi `risk_increased=True`), và đề xuất tự điều chỉnh (`giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen`) |
 | POST | `/api/v1/stress-test/{sme_id}/presets?invoice_id=` | `core_banking`+`cic`+`e_invoice` | Chạy 3 preset mặc định +7/+14/+28 ngày (§8.4) trên một hóa đơn (mặc định khoản lớn nhất trong `stress_candidates`) → `results[]` theo thứ tự preset |
 
+`repayment_status` phân biệt phương án gốc đáp ứng theo tuần (`safe`), mất khả năng đáp ứng
+(`broken`), thiếu phương án gốc (`no_baseline_plan`), vượt dữ liệu (`insufficient_evidence`)
+và hồ sơ không khuyến nghị vay (`not_applicable`). Khi khoản thu vượt tuần 26, engine trả
+`insufficient_evidence` và không trả phương án `ready`. Khi phương án gốc không còn đáp ứng,
+`retest_attempts` ghi tối đa ba phương án đã kiểm tra trên dòng tiền sau stress, kèm nguồn trả.
+
 ## 6. Advisory chat (AI điều phối kịch bản rủi ro — T-10)
 
 | Method | Path | Consent | Mô tả |
@@ -75,19 +88,25 @@ Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financ
 | GET | `/api/v1/advisory/{sme_id}/suggested-scenarios` | `core_banking`+`cic`+`e_invoice` | Trả về tối đa 3 kịch bản gợi ý 1-click dựa trên `stress_candidates` và nguồn trả nợ chính của hồ sơ. |
 | GET | `/api/v1/advisory/{sme_id}/traces?limit=20` | `core_banking`+`cic`+`e_invoice` | Liệt kê lịch sử dấu vết AI (`ScenarioTraceOut`, đã che PII) lọc cứng theo `sme_id`. |
 
+Chat nhận thêm `context` tùy chọn gồm `sme_id`, `invoice_id` và `delay_days`. Backend xác minh
+hồ sơ, hóa đơn và consent trước khi dùng. Khi thiếu thông tin, `action=clarify` trả
+`clarification` để RM chọn hóa đơn hoặc số ngày. `tool_runs` ghi các bước thực sự đã chạy.
+Với tham số phi tín dụng đầy đủ, `optimization` trả kết quả từ cùng engine của màn Phân tích.
+
 ## 7. RM Review & Approve (BR-10, T-45)
 
 State machine: `draft → in_review → approved → published`, nhánh `in_review → returned → (submit lại)`. Cả `edit` lẫn `scenario_change` (đổi kịch bản stress-test) đều tạo revision mới, xóa cờ `approved_revision` và đưa phiên về `draft` (kể cả khi đã `approved` hoặc `published`), bắt buộc duyệt lại trước khi xuất bản tư vấn khách hàng.
 
 Guardrails bổ sung:
-- `note` và `reason` của RM bị chặn nếu chứa cụm từ ngụ ý phê duyệt (`409 REVIEW_WORKFLOW_ERROR`) và tự động mask PII (`SYN...`, `880...`).
-- `/approve`, `/publish`, `/scenario` và `/customer-advisory` đều kiểm tra lại cả 3 scope consent còn hiệu lực.
+- `note` và `reason` của RM được che định danh cá nhân. Cụm từ ngụ ý phê duyệt bị chặn với `409 REVIEW_WORKFLOW_ERROR`.
+- Các thao tác đọc, chỉnh sửa, duyệt và xuất phiên Review đều kiểm tra đủ ba scope consent.
+- Khi RM thay đổi số tiền, bản xuất giữ giá trị đã chỉnh sửa để tham khảo và bỏ chi phí cũ. Số tiền mới cần kiểm tra lại trước khi xếp `ready`.
 - Truyền `?sme_id=...` để kiểm tra ràng buộc chủ sở hữu phiên (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
 
 | Method | Path | Mô tả |
 |---|---|---|
 | POST | `/api/v1/review/sessions` | `{sme_id, created_by, invoice_id?, delay_days?}` → snapshot analysis (kèm kịch bản nếu có) vào revision 1 (`draft`). Consent đủ 3 scope |
-| GET | `/api/v1/review/sessions?sme_id={sme_id}` | Liệt kê phiên review của riêng một `sme_id` (`cic` consent) |
+| GET | `/api/v1/review/sessions?sme_id={sme_id}` | Liệt kê phiên review của riêng một `sme_id` với đủ ba scope consent |
 | GET | `/api/v1/review/sessions/{session_id}?sme_id={sme_id?}` | Trạng thái + revisions + `approved_revision` + audit trail |
 | POST | `.../submit?sme_id={sme_id?}` | draft/returned → in_review |
 | POST | `.../edit?sme_id={sme_id?}` | `{actor, note, amount_vnd?, ma_san_pham?}` → revision mới, reset về `draft` |

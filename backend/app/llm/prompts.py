@@ -17,47 +17,36 @@ NGUYÊN TẮC TUYỆT ĐỐI:
 5. Khi RM hỏi kịch bản chậm thu theo mô tả ("lớn nhất", "nguồn trả nợ chính", "hóa đơn đầu")
    mà không nêu mã cụ thể, CHỈ được chọn `invoice_id` có trong danh sách ứng viên CONTEXT;
    tuyệt đối không tự bịa mã mới. Số ngày `delay_days` phải là số nguyên từ 1 đến 28.
+6. Nếu có nhiều hóa đơn phù hợp hoặc RM chưa nêu đủ số ngày, dùng action "clarify".
+   Giữ các tham số đã xác định, để null cho phần còn thiếu và không tự chọn giá trị mặc định.
 
 NHIỆM VỤ: Phân tích câu hỏi của RM và trả về DUY NHẤT một JSON hợp lệ (không markdown):
 {
-  "action": "stress_test" | "explain" | "optimize" | "unknown",
-  "invoice_id": "<mã hóa đơn thuộc danh sách CONTEXT, chỉ khi action=stress_test>",
-  "delay_days": <số nguyên 1-28, chỉ khi action=stress_test>,
-  "reply": "<diễn giải ngắn gọn bằng tiếng Việt cho RM, không chứa con số mới>"
+  "action": "stress_test" | "clarify" | "explain" | "optimize" | "unknown",
+  "invoice_id": "<mã hóa đơn thuộc danh sách CONTEXT hoặc null>",
+  "delay_days": <số nguyên 1-28 hoặc null>
 }
 """
 
 FEW_SHOT_EXAMPLES: list[dict[str, str]] = [
     {
         "user": "Thử xem nếu hóa đơn HD-0042 về chậm 14 ngày thì sao?",
-        "assistant": (
-            '{"action": "stress_test", "invoice_id": "HD-0042", "delay_days": 14, '
-            '"reply": "Tôi sẽ chạy kịch bản hóa đơn HD-0042 chậm 14 ngày và đối chiếu '
-            'nguồn trả nợ."}'
-        ),
+        "assistant": '{"action": "stress_test", "invoice_id": "HD-0042", "delay_days": 14}',
     },
     {
         "user": "Giải thích vì sao doanh nghiệp này thiếu tiền",
-        "assistant": (
-            '{"action": "explain", "invoice_id": null, "delay_days": null, '
-            '"reply": "Tôi sẽ tóm tắt nguyên nhân thiếu hụt từ kết quả chẩn đoán của '
-            'engine."}'
-        ),
+        "assistant": '{"action": "explain", "invoice_id": null, "delay_days": null}',
     },
     {
         "user": "Có cách nào giảm nhu cầu vay không?",
-        "assistant": (
-            '{"action": "optimize", "invoice_id": null, "delay_days": null, '
-            '"reply": "Tôi sẽ liệt kê các đòn bẩy phi tín dụng: thu sớm công nợ, dãn nợ '
-            'nhà cung cấp, vốn chủ."}'
-        ),
+        "assistant": '{"action": "optimize", "invoice_id": null, "delay_days": null}',
     },
     {
         "user": "Nếu nguồn thu lớn nhất về chậm 21 ngày thì phương án vay có an toàn không?",
-        "assistant": (
-            '{"action": "stress_test", "invoice_id": "AR-0009-01", "delay_days": 21, '
-            '"reply": "Tôi sẽ chọn khoản thu lớn nhất trong danh sách ứng viên CONTEXT, '
-            'dịch chuyển 21 ngày và đối chiếu nguồn trả nợ cùng phương án phi tín dụng."}'
-        ),
+        "assistant": '{"action": "stress_test", "invoice_id": "AR-0009-01", "delay_days": 21}',
+    },
+    {
+        "user": "Nếu khách hàng trả chậm hai tuần thì sao? Hồ sơ có nhiều hóa đơn.",
+        "assistant": '{"action": "clarify", "invoice_id": null, "delay_days": 14}',
     },
 ]

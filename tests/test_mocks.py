@@ -73,8 +73,8 @@ def test_mock_core_banking_redacts_transaction_text(
     dumped = snap.model_dump_json()
     assert "SYN0000999" not in dumped
     assert "880999888" not in dumped
-    assert "SYN****999" in dumped
-    assert "880***888" in dumped
+    assert "[TAX_ID_MASKED]" in dumped
+    assert "[ACCOUNT_****9888]" in dumped or "[ID_MASKED]" in dumped
     assert snap.transaction_summary.chi_lai_vay_vnd == 50_000_000
 
 

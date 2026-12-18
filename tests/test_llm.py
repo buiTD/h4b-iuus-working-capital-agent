@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from tests.test_cashflow import _seed_full_26_weeks
 
 from app.config import NON_APPROVAL_DISCLAIMER
 from app.llm import fallback
-from app.llm.client import LLMClient
+from app.llm.client import LLMClient, LLMTimeoutError
 from app.llm.guardrails import (
     contains_banned_phrase,
     mark_untrusted,
@@ -74,6 +75,27 @@ def test_llm_client_not_configured_without_key(monkeypatch: pytest.MonkeyPatch) 
         client.complete_json([{"role": "user", "content": "hi"}])
 
 
+def test_llm_provider_has_a_wall_clock_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    class SlowProvider:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> SlowProvider:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            pass
+
+        async def post(self, *args: object, **kwargs: object) -> None:
+            await asyncio.sleep(1)
+            pytest.fail("The provider request should have been cancelled")
+
+    monkeypatch.setattr("app.llm.client.httpx.AsyncClient", SlowProvider)
+    assert LLMClient(timeout=30).timeout_seconds == 10
+    with pytest.raises(LLMTimeoutError):
+        LLMClient(api_key="fake", model="fake", timeout=0.01).complete_json([])
+
+
 def test_advisory_chat_fallback_stress_test(client: TestClient, synthetic_db_path: Path) -> None:
     _seed_full_26_weeks(synthetic_db_path)
     client.post(
@@ -114,16 +136,80 @@ def test_advisory_service_uses_llm_parse_result(synthetic_db_path: Path) -> None
                 "action": "stress_test",
                 "invoice_id": "AR-T-1",
                 "delay_days": 7,
-                "reply": "Chạy kịch bản chậm 7 ngày.",
+                "reply": "Số tiền tự bịa 987654321.",
             }
 
     _seed_full_26_weeks(synthetic_db_path)
     service = AdvisoryService(synthetic_db_path, llm_client=FakeLLM())
-    result = service.chat("SME_TRADING", "stress thử hóa đơn đầu tiên giúp tôi")
+    result = service.chat("SME_TRADING", "Stress hóa đơn đầu tiên chậm một tuần")
     assert result.llm_used is True
     assert result.action == "stress_test"
     assert result.stress_result is not None
     assert result.stress_result.scenario.delay_days == 7
+    assert "987654321" not in result.reply
+
+
+@pytest.mark.parametrize(
+    ("duration", "days"),
+    [
+        ("một tuần", 7),
+        ("hai tuần", 14),
+        ("ba tuần", 21),
+        ("nửa tháng", 15),
+        ("2 tuần", 14),
+        ("14 ngày", 14),
+        ("mười bốn ngày", 14),
+    ],
+)
+def test_fallback_requires_invoice_when_the_request_is_ambiguous(duration: str, days: int) -> None:
+    plan = fallback.parse_rm_question(
+        f"Nếu khách hàng trả chậm {duration} thì sao?", ["AR-T-1", "AR-T-2"]
+    )
+    assert plan == {"action": "clarify", "invoice_id": None, "delay_days": days}
+
+
+def test_chat_context_and_optimization_are_bound_to_the_current_case(
+    client: TestClient,
+    synthetic_db_path: Path,
+) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+    client.post("/api/v1/consent", json={"sme_id": "SME_TRADING"})
+    url = "/api/v1/advisory/SME_TRADING/chat"
+    context = {"sme_id": "SME_TRADING", "invoice_id": "AR-T-1", "delay_days": 14}
+    reply = client.post(url, json={"message": "Nếu tăng lên 21 ngày thì sao?", "context": context})
+    assert reply.status_code == 200
+    assert reply.json()["stress_result"]["scenario"]["invoice_id"] == "AR-T-1"
+    assert reply.json()["stress_result"]["scenario"]["delay_days"] == 21
+
+    wrong = client.post(
+        url,
+        json={"message": "Nếu tăng lên 21 ngày?", "context": dict(context, sme_id="SME_HKD")},
+    )
+    assert wrong.status_code == 422
+
+    simulated = client.post(
+        url,
+        json={"message": "Mô phỏng thu sớm hóa đơn AR-T-2 chiết khấu 2%"},
+    )
+    assert simulated.status_code == 200
+    assert simulated.json()["optimization"]["delta_vnd"] == 4_000_000
+    assert "non_credit_simulation" in simulated.json()["tool_runs"]
+
+
+def test_model_cannot_supply_missing_user_scenario_parameters(synthetic_db_path: Path) -> None:
+    class InventedScenario(LLMClient):
+        def complete_json(self, messages: list[dict[str, str]]) -> dict:
+            return {"action": "stress_test", "invoice_id": "AR-T-1", "delay_days": 7}
+
+    _seed_full_26_weeks(synthetic_db_path)
+    service = AdvisoryService(
+        synthetic_db_path,
+        llm_client=InventedScenario(api_key="fake", model="fake"),
+    )
+    answer = service.chat("SME_TRADING", "Nếu khách hàng chậm hai tuần thì sao?")
+    assert answer.action == "clarify"
+    assert answer.clarification and answer.clarification.delay_days == 14
+    assert answer.stress_result is None
 
 
 def test_advisory_chat_masks_pii_in_prompt_and_persists_trace(

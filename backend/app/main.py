@@ -67,8 +67,12 @@ def get_db_path(request: Request) -> Path:
 
 
 def get_consent_store(request: Request) -> ConsentStore:
-    """Return the app's ConsentStore instance."""
-    return request.app.state.consent_store
+    """Return the app's consent store, separate from the read-only case dataset."""
+    store = request.app.state.consent_store
+    if store is None:
+        store = ConsentStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+        request.app.state.consent_store = store
+    return store
 
 
 def get_cashflow_engine(
@@ -118,16 +122,15 @@ def get_advisory_service(
 
 def require_consents(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> None:
     """Raise ConsentRequiredError unless every scope is granted for sme_id."""
-    for scope in scopes:
-        if store.get_active_consent(sme_id, scope) is None:
-            raise ConsentRequiredError(sme_id, scope)
+    _collect_consent_ids(store, sme_id, scopes)
 
 
 def _collect_consent_ids(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> list[str]:
     """Verify all scopes are active for sme_id and return their consent IDs."""
     consent_ids: list[str] = []
+    records = [record for record in reversed(store.list_consents(sme_id)) if not record.revoked]
     for scope in scopes:
-        record = store.get_active_consent(sme_id, scope)  # type: ignore[arg-type]
+        record = next((record for record in records if scope in record.scopes), None)
         if record is None:
             raise ConsentRequiredError(sme_id, scope)  # type: ignore[arg-type]
         if record.consent_id not in consent_ids:
@@ -153,23 +156,51 @@ def _build_customer_advisory(
     top_option: dict[str, Any] | None = (
         dict(analysis["top_option"]) if analysis.get("top_option") else None
     )
-    if overrides.get("ma_san_pham"):
+    scenario_result = analysis.get("scenario") or {}
+    decision = str(analysis.get("decision") or "")
+    if scenario_result.get("horizon_exceeded"):
+        decision = "insufficient_evidence"
+    if decision in {
+        "no_action",
+        "monitor_buffer",
+        "do_not_borrow_structural",
+        "insufficient_evidence",
+    }:
+        top_option = None
+    elif overrides.get("ma_san_pham"):
         target_code = str(overrides["ma_san_pham"]).strip()
         matched = next(
             (
                 dict(opt)
-                for opt in analysis.get("evaluations", [])
-                if opt.get("ma_san_pham") == target_code
+                for opt in analysis.get("ranked_options", analysis.get("evaluations", []))
+                if opt.get("ma_san_pham") == target_code and opt.get("eligible")
             ),
             None,
         )
-        if matched is not None:
+        if not top_option or target_code != top_option.get("ma_san_pham"):
             top_option = matched
-        elif top_option is not None:
-            top_option["ma_san_pham"] = target_code
+            if matched is None:
+                decision = "insufficient_evidence"
+            elif decision == "conditional_financing" and not matched.get("ready"):
+                decision = "defer_and_restructure"
     if overrides.get("amount_vnd") is not None and top_option is not None:
-        top_option["original_amount_vnd"] = top_option.get("amount_vnd")
-        top_option["amount_vnd"] = int(overrides["amount_vnd"])
+        estimated_amount = top_option.get("amount_vnd")
+        override_amount = int(overrides["amount_vnd"])
+        if override_amount != estimated_amount:
+            top_option["original_amount_vnd"] = estimated_amount
+            top_option["amount_vnd"] = override_amount
+            # Cost and readiness belong to the engine-sized terms in the snapshot.
+            top_option["estimated_cost_vnd"] = None
+            top_option["ready"] = False
+            top_option["risk_note"] = (
+                "Số tiền do RM điều chỉnh. Cần định giá và kiểm tra lại nguồn trả."
+            )
+            if decision == "conditional_financing":
+                decision = (
+                    "partial_financing"
+                    if 0 < override_amount < int(forecast.get("funding_need_26w_vnd") or 0)
+                    else "defer_and_restructure"
+                )
 
     repayment_sources: list[dict[str, Any]] = []
     if top_option and top_option.get("repayment_sources"):
@@ -214,16 +245,18 @@ def _build_customer_advisory(
         approved_at=approve_entry.created_at if approve_entry else session.created_at,
         published_by=publish_entry.actor if publish_entry else None,
         published_at=publish_entry.created_at if publish_entry else None,
-        decision=str(analysis.get("decision") or ""),
+        decision=decision,
         funding_need_13w_vnd=int(forecast.get("funding_need_13w_vnd") or 0),
         funding_need_26w_vnd=int(forecast.get("funding_need_26w_vnd") or 0),
         factual_deficit_vnd=int(forecast.get("factual_deficit_vnd") or 0),
         safety_buffer_vnd=int(forecast.get("safety_buffer_vnd") or 0),
         recommended_product=top_option,
         repayment_sources=repayment_sources,
-        vpbank_alternative=analysis.get("vpbank_alternative"),
+        vpbank_alternative=(
+            None if decision == "insufficient_evidence" else analysis.get("vpbank_alternative")
+        ),
         scenario_applied=payload.get("scenario"),
-        rm_note=note,
+        rm_note=redact_text_for_log(note),
         missing_documents=missing_docs,
         available_documents=available_docs,
         provenance=Provenance(
@@ -265,7 +298,9 @@ def create_app(
         ),
     )
 
-    store = consent_store if consent_store is not None else ConsentStore()
+    store = consent_store
+    if store is None and db_path is not None:
+        store = ConsentStore()
     application.state.consent_store = store
     application.state.explicit_db_path = db_path
     application.state.review_store = review_store
@@ -403,6 +438,14 @@ def create_app(
     ) -> list[ConsentRecord]:
         """List consent records belonging strictly to sme_id."""
         return active_store.list_consents(sme_id)
+
+    @application.post("/api/v1/consent/{sme_id}/revoke", tags=["consent"])
+    def revoke_case_consents(
+        sme_id: str,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> dict[str, int]:
+        """Atomically revoke all active data-access grants for the case."""
+        return {"revoked_count": active_store.revoke_all(sme_id)}
 
     @application.post(
         "/api/v1/consent/{sme_id}/{consent_id}/revoke",
@@ -685,9 +728,13 @@ def create_app(
     ) -> AdvisoryChatResponse:
         """RM asks in natural language; AI orchestrates engine tools and narrates (BR-07)."""
         normalized_sme = sme_id.strip()
-        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+
+        def check_consent() -> None:
+            require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+
+        check_consent()
         try:
-            return service.chat(normalized_sme, payload.message)
+            return service.chat(normalized_sme, payload.message, payload.context, check_consent)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -819,9 +866,9 @@ def create_app(
         request: Request,
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
     ) -> list[ReviewSessionOut]:
-        """List review sessions belonging strictly to sme_id (requires 'cic' consent)."""
+        """List case-specific sessions with active access to their full analysis snapshots."""
         normalized_sme = sme_id.strip()
-        require_consents(active_store, normalized_sme, ("cic",))
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
         return get_review_store(request).list_sessions_for_sme(normalized_sme)
 
     @application.get(
@@ -837,7 +884,7 @@ def create_app(
     ) -> ReviewSessionOut:
         """Load a review session with revisions and audit trail."""
         session = get_review_store(request).get_session(session_id.strip(), expected_sme_id=sme_id)
-        require_consents(active_store, session.sme_id, ("cic",))
+        require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
         return session
 
     @application.post(
@@ -849,9 +896,11 @@ def create_app(
         session_id: str,
         payload: ReviewActionRequest,
         request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
         """Move a draft/returned session into review."""
+        get_review_session(session_id, request, active_store, sme_id)
         return get_review_store(request).act(
             session_id.strip(),
             "submit",
@@ -869,9 +918,11 @@ def create_app(
         session_id: str,
         payload: ReviewEditRequest,
         request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
         """RM edits amount/product; creates a new revision and resets to draft."""
+        get_review_session(session_id, request, active_store, sme_id)
         overrides = {
             k: v
             for k, v in {
@@ -952,9 +1003,11 @@ def create_app(
         session_id: str,
         payload: ReviewActionRequest,
         request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
         """Return the session to draft with a mandatory reason."""
+        get_review_session(session_id, request, active_store, sme_id)
         return get_review_store(request).act(
             session_id.strip(),
             "return",

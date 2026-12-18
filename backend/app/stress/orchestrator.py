@@ -11,12 +11,16 @@ from app.stress.models import (
     DEFAULT_DELAY_PRESETS,
     AdjustmentSuggestion,
     AffectedRepaymentSource,
+    RepaymentStatus,
+    RetestAttempt,
     StressComparison,
     StressPresetResponse,
     StressTestResponse,
 )
 
 MIN_LOAN_AMOUNT_VND = 50_000_000
+MAX_RETEST_ATTEMPTS = 3
+NON_BORROWING_DECISIONS = {"no_action", "monitor_buffer", "do_not_borrow_structural"}
 
 
 class StressTestOrchestrator:
@@ -27,24 +31,36 @@ class StressTestOrchestrator:
         self._engine = CashflowAnalysisEngine(db_path)
         self._diagnosis = DiagnosisEngine(db_path)
 
-    def run(self, sme_id: str, invoice_id: str, delay_days: int) -> StressTestResponse:
+    def run(
+        self,
+        sme_id: str,
+        invoice_id: str,
+        delay_days: int,
+        *,
+        baseline: CaseCashflowAnalysis | None = None,
+    ) -> StressTestResponse:
         """Compare baseline and stressed analyses for one delayed invoice."""
         normalized = sme_id.strip()
         if not 1 <= delay_days <= 28:
             raise ValueError("Số ngày chậm phải nằm trong khoảng 1 đến 28")
-        baseline = self._engine.analyze(normalized)
+        if baseline is None:
+            baseline = self._engine.analyze(normalized)
+        elif baseline.sme_id != normalized or baseline.scenario is not None:
+            raise ValueError("Dự báo cơ sở phải thuộc hồ sơ hiện tại")
         stressed = self._engine.analyze(normalized, scenario=(invoice_id.strip(), delay_days))
         if stressed.scenario is None:
             raise ValueError("Không áp dụng được kịch bản stress-test")
 
-        broken = self._is_repayment_broken(baseline, stressed)
+        repayment_status = self._repayment_status(baseline, stressed)
+        broken = repayment_status == "broken"
         risk_increased = self._is_risk_increased(baseline, stressed, broken)
         comparison = self._build_comparison(baseline, stressed)
         affected_sources = self._collect_affected_sources(baseline, stressed)
         non_credit_alternatives = (
             self._diagnosis.diagnose(normalized).levers if risk_increased else []
         )
-        adjustments = self._suggest_adjustments(baseline, stressed, broken)
+        attempts = self._retest_options(stressed) if broken else []
+        adjustments = self._suggest_adjustments(baseline, stressed, repayment_status, attempts)
         return StressTestResponse(
             sme_id=normalized,
             scenario=stressed.scenario,
@@ -53,6 +69,7 @@ class StressTestOrchestrator:
             baseline_top=baseline.top_option,
             stressed_top=stressed.top_option,
             repayment_broken=broken,
+            repayment_status=repayment_status,
             risk_increased=risk_increased,
             mapping_status=(
                 "horizon_exceeded" if stressed.scenario.horizon_exceeded else "verified"
@@ -61,19 +78,24 @@ class StressTestOrchestrator:
             affected_repayment_sources=affected_sources,
             non_credit_alternatives=non_credit_alternatives,
             adjustments=adjustments,
+            retest_attempts=attempts,
             stressed_analysis=stressed,
         )
 
     def run_presets(self, sme_id: str, invoice_id: str | None = None) -> StressPresetResponse:
         """Section 8.4: run the default +7/+14/+28-day presets on one invoice."""
         normalized = sme_id.strip()
+        baseline = self._engine.analyze(normalized)
         selected = invoice_id.strip() if invoice_id else None
         if selected is None:
-            candidates = self._engine.analyze(normalized).stress_candidates
+            candidates = baseline.stress_candidates
             if not candidates:
                 raise ValueError("Hồ sơ không có khoản phải thu nào đủ điều kiện stress-test")
             selected = candidates[0].record_id
-        results = [self.run(normalized, selected, days) for days in DEFAULT_DELAY_PRESETS]
+        results = [
+            self.run(normalized, selected, days, baseline=baseline)
+            for days in DEFAULT_DELAY_PRESETS
+        ]
         return StressPresetResponse(
             sme_id=normalized,
             invoice_id=selected,
@@ -264,39 +286,102 @@ class StressTestOrchestrator:
         return items
 
     @staticmethod
+    def _repayment_status(
+        baseline: CaseCashflowAnalysis,
+        stressed: CaseCashflowAnalysis,
+    ) -> RepaymentStatus:
+        if stressed.scenario and stressed.scenario.horizon_exceeded:
+            return "insufficient_evidence"
+        if baseline.decision in NON_BORROWING_DECISIONS:
+            return "not_applicable"
+        if baseline.top_option is None or not baseline.top_option.ready:
+            return "no_baseline_plan"
+        if StressTestOrchestrator._is_repayment_broken(baseline, stressed):
+            return "broken"
+        return "safe"
+
+    @staticmethod
     def _is_repayment_broken(
         baseline: CaseCashflowAnalysis, stressed: CaseCashflowAnalysis
     ) -> bool:
         """The baseline recommendation no longer repays safely under stress."""
-        if baseline.top_option is None or not baseline.top_option.ready:
+        original = baseline.top_option
+        if original is None or not original.ready:
             return False
-        stressed_top = stressed.top_option
-        if stressed_top is None or not stressed_top.ready:
+        if stressed.decision in NON_BORROWING_DECISIONS:
             return True
         same = next(
-            (
-                o
-                for o in stressed.ranked_options
-                if o.ma_san_pham == baseline.top_option.ma_san_pham
-            ),
+            (o for o in stressed.ranked_options if o.ma_san_pham == original.ma_san_pham),
             None,
         )
-        return same is None or not same.ready
+        if same is None or not same.ready:
+            return True
+        if original.amount_vnd < stressed.forecast.funding_need_26w_vnd:
+            return True
+        draw, payoff, cost = original.draw_date, original.payoff_date, original.estimated_cost_vnd
+        if not draw or not payoff or cost is None:
+            return True
+        # Check the original draw and payoff, even when re-sizing the product is feasible.
+        if same.payoff_date is None or same.payoff_date > payoff:
+            return True
+        return any(
+            week.balance_vnd
+            + (original.amount_vnd if week.end >= draw else 0)
+            - (original.amount_vnd + cost if week.end >= payoff else 0)
+            < 0
+            for week in stressed.forecast.weeks
+        )
+
+    @staticmethod
+    def _retest_options(stressed: CaseCashflowAnalysis) -> list[RetestAttempt]:
+        """Check at most three ranked plans already recalculated on the shifted cash flows."""
+        if stressed.decision in NON_BORROWING_DECISIONS:
+            return []
+        attempts = []
+        for option in stressed.ranked_options[:MAX_RETEST_ATTEMPTS]:
+            attempts.append(
+                RetestAttempt(
+                    product_id=option.ma_san_pham,
+                    amount_vnd=option.amount_vnd,
+                    payoff_date=option.payoff_date,
+                    feasible=option.ready,
+                    reason=option.risk_note,
+                    repayment_source_ids=[source.record_id for source in option.repayment_sources],
+                )
+            )
+            if option.ready:
+                break
+        return attempts
 
     @staticmethod
     def _suggest_adjustments(
         baseline: CaseCashflowAnalysis,
         stressed: CaseCashflowAnalysis,
-        broken: bool,
+        repayment_status: RepaymentStatus,
+        attempts: list[RetestAttempt] | None = None,
     ) -> list[AdjustmentSuggestion]:
         """Borrow-less first: reduce amount, shorten tenor, deposit, or do-not-borrow."""
-        if not broken:
+        if repayment_status == "insufficient_evidence":
+            return [
+                AdjustmentSuggestion(
+                    action="khong_nen_vay",
+                    detail="Khoản thu nằm ngoài 26 tuần. Cần bổ sung dự báo và xác minh nguồn trả.",
+                )
+            ]
+        if repayment_status in {"no_baseline_plan", "not_applicable"}:
+            detail = (
+                "Hồ sơ gốc chưa có phương án vay khả thi. Xem phương án phi tín dụng."
+                if repayment_status == "no_baseline_plan"
+                else "Hồ sơ gốc không khuyến nghị vay. Xem tác động đến nhu cầu vốn."
+            )
+            return [AdjustmentSuggestion(action="khong_nen_vay", detail=detail)]
+        if repayment_status == "safe":
             return [
                 AdjustmentSuggestion(
                     action="giu_nguyen",
                     detail=(
-                        "Kịch bản chậm trả không làm đứt nguồn trả nợ; "
-                        "khuyến nghị hiện tại vẫn an toàn."
+                        "Phương án gốc vẫn đáp ứng mô phỏng theo tuần. "
+                        "RM cần xác minh thứ tự thu và chi trước khi tư vấn."
                     ),
                 )
             ]
@@ -327,25 +412,28 @@ class StressTestOrchestrator:
                         action="giam_so_tien_vay",
                         detail=(
                             f"Giảm số tiền vay từ {base_top.amount_vnd:,} xuống tối đa "
-                            f"{max_safe:,} VND để nguồn thu sau stress vẫn đủ trả gốc + phí."
+                            f"{max_safe:,} VND theo giới hạn nguồn trả. "
+                            "Cần xác nhận nguồn bù phần thiếu và chạy lại trước khi tư vấn."
                         ),
                         suggested_amount_vnd=max_safe,
                         suggested_product=base_top.ma_san_pham,
                     )
                 )
 
-        surviving = [o for o in stressed.ranked_options if o.ready]
-        if surviving:
-            best = surviving[0]
+        checked = attempts
+        if checked is None:
+            checked = StressTestOrchestrator._retest_options(stressed)
+        best = next((attempt for attempt in checked if attempt.feasible), None)
+        if best:
             suggestions.append(
                 AdjustmentSuggestion(
-                    action="rut_ngan_ky_han",
+                    action="doi_phuong_an",
                     detail=(
-                        f"Chuyển sang {best.ma_san_pham} ({best.ten_san_pham}) với nguồn trả "
-                        "sớm hơn vẫn đạt dưới kịch bản xấu."
+                        f"Xem phương án {best.product_id} đã đạt kiểm tra theo tuần "
+                        "với điều khoản tính lại trong kịch bản này."
                     ),
                     suggested_amount_vnd=best.amount_vnd,
-                    suggested_product=best.ma_san_pham,
+                    suggested_product=best.product_id,
                 )
             )
 
@@ -360,9 +448,7 @@ class StressTestOrchestrator:
                 )
             )
 
-        if not suggestions or (
-            not surviving and all(s.action == "yeu_cau_dat_coc" for s in suggestions)
-        ):
+        if best is None:
             suggestions.append(
                 AdjustmentSuggestion(
                     action="khong_nen_vay",

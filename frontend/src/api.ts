@@ -192,6 +192,9 @@ export interface OptimizeResponse {
   funding_need_before_26w_vnd: number;
   funding_need_after_26w_vnd: number;
   reduction_vnd: number;
+  delta_vnd?: number;
+  direction?: "increased" | "decreased" | "unchanged";
+  payables_after_horizon?: { bill_id: string; amount_vnd: number; revised_due_date: string }[];
   applied_levers: string[];
   forecast_after: CashflowForecast;
 }
@@ -249,12 +252,21 @@ export interface StressResult {
   baseline_decision: string;
   stressed_decision: string;
   repayment_broken: boolean;
+  repayment_status?: "safe" | "broken" | "no_baseline_plan" | "insufficient_evidence" | "not_applicable";
   risk_increased: boolean;
   mapping_status?: "verified" | "horizon_exceeded";
   comparison: StressComparison | null;
   affected_repayment_sources: AffectedRepaymentSource[];
   non_credit_alternatives: Lever[];
   adjustments: Adjustment[];
+  retest_attempts?: {
+    product_id: string;
+    amount_vnd: number;
+    payoff_date: string | null;
+    feasible: boolean;
+    reason: string;
+    repayment_source_ids: string[];
+  }[];
   stressed_analysis: Analysis;
 }
 
@@ -310,6 +322,19 @@ export interface ChatResponse {
   manual_fallback?: ManualFallbackOption | null;
   stress_result?: StressResult | null;
   diagnosis?: DiagnosisReport | null;
+  optimization?: OptimizeResponse | null;
+  clarification?: {
+    candidate_invoice_ids: string[];
+    invoice_id: string | null;
+    delay_days: number | null;
+  } | null;
+  tool_runs?: string[];
+}
+
+export interface AdvisoryScenarioContext {
+  sme_id: string;
+  invoice_id: string;
+  delay_days: number | null;
 }
 
 export interface CreditFile {
@@ -445,6 +470,8 @@ export const api = {
     request<ConsentRecordOut[]>(`/api/v1/consent/${smeId}`),
   revokeConsent: (smeId: string, consentId: string) =>
     request(`/api/v1/consent/${smeId}/${consentId}/revoke`, { method: "POST", body: JSON.stringify({}) }),
+  revokeCaseConsents: (smeId: string) =>
+    request<{ revoked_count: number }>(`/api/v1/consent/${smeId}/revoke`, { method: "POST" }),
   forecast: (smeId: string) =>
     request<CashflowForecast>(`/api/v1/cashflow/forecast/${smeId}`),
   analyze: (smeId: string) => request<Analysis>(`/api/v1/cashflow/analyze/${smeId}`),
@@ -464,10 +491,10 @@ export const api = {
       `/api/v1/stress-test/${smeId}/presets${invoiceId ? `?invoice_id=${encodeURIComponent(invoiceId)}` : ""}`,
       { method: "POST" },
     ),
-  chat: (smeId: string, message: string) =>
+  chat: (smeId: string, message: string, context?: AdvisoryScenarioContext) =>
     request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, context }),
     }),
   suggestedScenarios: (smeId: string) =>
     request<SuggestedScenario[]>(`/api/v1/advisory/${smeId}/suggested-scenarios`),

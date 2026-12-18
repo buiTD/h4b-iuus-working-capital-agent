@@ -13,7 +13,7 @@ import {
   StressResult,
   SuggestedScenario,
 } from "../api";
-import { ADJUSTMENT, CHAT_ACTION, DECISION, IMPACT, labelOf, LEVER, textOf } from "../labels";
+import { ADJUSTMENT, CHAT_ACTION, DECISION, IMPACT, labelOf, LEVER, repaymentVerdict, textOf } from "../labels";
 import {
   ErrorNotice,
   LabelBadge,
@@ -47,10 +47,7 @@ function Delta({ value, higherIsBetter }: { value: number; higherIsBetter: boole
 }
 
 function Verdict({ result }: { result: StressResult }) {
-  if (result.mapping_status === "horizon_exceeded") return <span className="badge warn lg">Chưa xác minh</span>;
-  if (result.repayment_broken) return <span className="badge danger lg">✕ Đứt nguồn trả nợ</span>;
-  if (result.risk_increased) return <span className="badge warn lg">! Rủi ro tăng</span>;
-  return <span className="badge ok lg">✓ Nguồn trả nợ an toàn</span>;
+  return <LabelBadge def={repaymentVerdict(result)} />;
 }
 
 export default function StressTest({ smeId, consented, onGoConsent, copilotResult, manualDraft, onReview, onComplete }: Props) {
@@ -338,6 +335,7 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
               Kịch bản chưa xác minh được; hệ thống không giả định tiền về sau kỳ dự báo.
             </Notice>
           )}
+          {result.risk_increased && <p className="text-danger small">Nhu cầu vốn hoặc rủi ro thanh khoản tăng.</p>}
           <div className="compare">
             <div>
               <span className="muted small">Khuyến nghị trước</span>
@@ -431,6 +429,27 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
               </ul>
             </>
           )}
+
+          {Boolean(result.retest_attempts?.length) && <>
+            <h4>Kiểm tra lại các phương án sau stress-test</h4>
+            <ul className="item-list">
+              {result.retest_attempts?.map((attempt) => (
+                <li key={attempt.product_id}>
+                  <LabelBadge def={attempt.feasible
+                    ? { label: "Đạt theo tuần", tone: "ok" }
+                    : { label: "Chưa đạt", tone: "warn" }} />
+                  <div>
+                    <strong>{attempt.product_id}</strong>
+                    <div className="muted small">{attempt.reason}</div>
+                    {attempt.repayment_source_ids.length > 0 && <div className="muted small">
+                      Nguồn trả {attempt.repayment_source_ids.join(", ")}
+                    </div>}
+                  </div>
+                  <Money value={attempt.amount_vnd} />
+                </li>
+              ))}
+            </ul>
+          </>}
 
           {result.adjustments.length > 0 && (
             <>

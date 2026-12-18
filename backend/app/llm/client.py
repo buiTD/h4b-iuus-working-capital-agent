@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import os
 from typing import Any
 
@@ -12,7 +14,7 @@ import httpx
 logger = logging.getLogger("h4b_wc_agent.llm")
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
 class LLMNotConfiguredError(ValueError):
@@ -32,7 +34,7 @@ class LLMInvalidOutputError(ValueError):
 
 
 class LLMClient:
-    """Thin async-free wrapper around an OpenAI-compatible /chat/completions API."""
+    """Synchronous entry point with a wall-clock deadline for the provider request."""
 
     def __init__(
         self,
@@ -48,11 +50,16 @@ class LLMClient:
         self._base_url = (
             base_url if base_url is not None else os.environ.get("LLM_BASE_URL", DEFAULT_BASE_URL)
         ).rstrip("/")
-        if timeout is not None:
-            self._timeout = float(timeout)
-        else:
-            raw_timeout = os.environ.get("LLM_TIMEOUT_SECONDS", "").strip()
-            self._timeout = float(raw_timeout) if raw_timeout else DEFAULT_TIMEOUT_SECONDS
+        raw_timeout = timeout if timeout is not None else os.environ.get("LLM_TIMEOUT_SECONDS")
+        try:
+            configured = float(raw_timeout) if raw_timeout is not None else DEFAULT_TIMEOUT_SECONDS
+        except (TypeError, ValueError):
+            configured = DEFAULT_TIMEOUT_SECONDS
+        self._timeout = (
+            min(configured, DEFAULT_TIMEOUT_SECONDS)
+            if math.isfinite(configured) and configured > 0
+            else DEFAULT_TIMEOUT_SECONDS
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -78,30 +85,36 @@ class LLMClient:
         if not self.is_configured:
             raise LLMNotConfiguredError("LLM chưa được cấu hình (thiếu LLM_API_KEY/LLM_MODEL)")
         try:
-            response = httpx.post(
-                f"{self._base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json={
-                    "model": self._model,
-                    "messages": messages,
-                    "temperature": 0,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=self._timeout,
-            )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
-        except httpx.TimeoutException as exc:
-            logger.warning("LLM request timed out after %.1fs: %s", self._timeout, exc)
+            content = asyncio.run(self._request_content(messages))
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            logger.warning("LLM request timed out after %.1fs", self._timeout)
             raise LLMTimeoutError(f"LLM request timed out after {self._timeout:.1f}s") from exc
-        except (httpx.HTTPError, KeyError, IndexError) as exc:
-            logger.warning("LLM call failed, falling back to deterministic mode: %s", exc)
-            raise LLMCallError(f"LLM call failed: {exc}") from exc
+        except httpx.HTTPError as exc:
+            logger.warning("LLM call failed, falling back to deterministic mode")
+            raise LLMCallError("LLM provider request failed") from exc
+        except (TypeError, ValueError, KeyError, IndexError) as exc:
+            raise LLMInvalidOutputError("LLM provider response has no message") from exc
         try:
             parsed = json.loads(content)
-        except json.JSONDecodeError as exc:
-            logger.warning("LLM returned invalid JSON: %s", exc)
-            raise LLMInvalidOutputError(f"LLM returned invalid JSON: {exc}") from exc
+        except (TypeError, json.JSONDecodeError) as exc:
+            logger.warning("LLM returned invalid JSON")
+            raise LLMInvalidOutputError("LLM returned invalid JSON") from exc
         if not isinstance(parsed, dict):
             raise LLMInvalidOutputError("LLM response is not a JSON object")
         return parsed
+
+    async def _request_content(self, messages: list[dict[str, str]]) -> str:
+        async with asyncio.timeout(self._timeout):
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.post(
+                    f"{self._base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    json={
+                        "model": self._model,
+                        "messages": messages,
+                        "temperature": 0,
+                        "response_format": {"type": "json_object"},
+                    },
+                )
+                response.raise_for_status()
+                return response.json()["choices"][0]["message"]["content"]

@@ -911,6 +911,7 @@ def synthetic_db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         conn.close()
 
     monkeypatch.setenv("H4B_DATA_DB", str(db_file))
+    monkeypatch.setenv("H4B_APP_DB", str(tmp_path / "app.sqlite"))
     return db_file
 
 

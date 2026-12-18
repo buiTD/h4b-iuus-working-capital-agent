@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from app.security.pii import redact_text_for_log
@@ -26,11 +27,30 @@ UNTRUSTED_DATA_WRAPPER = (
     "<<<HẾT DỮ LIỆU KHÔNG TIN CẬY>>>"
 )
 
-_DELAY_PATTERN = re.compile(r"(\d{1,3})\s*(?:ngày|ngay|days?)", re.IGNORECASE)
 _INVOICE_TOKEN_PATTERN = re.compile(
     r"\b(?:AR|SO|HD|INV)[-_][A-Z0-9_-]+\b",
     re.IGNORECASE,
 )
+_NUMBER_WORDS = {
+    "khong": 0,
+    "mot": 1,
+    "hai": 2,
+    "ba": 3,
+    "bon": 4,
+    "tu": 4,
+    "nam": 5,
+    "lam": 5,
+    "sau": 6,
+    "bay": 7,
+    "tam": 8,
+    "chin": 9,
+}
+_WORD = "|".join(_NUMBER_WORDS)
+_DELAY_PATTERN = re.compile(
+    rf"(?<![\w.,])(?P<count>-?\d{{1,3}}|(?:hai )?muoi(?: (?:{_WORD}))?|{_WORD})\s*"
+    r"(?P<unit>ngay|days?|tuan|weeks?)\b"
+)
+_DELAY_RANGE = re.compile(r"\d+\s*(?:[-–/]|den|toi|hoac)\s*\d+\s*(?:ngay|tuan|days?|weeks?)")
 
 
 def mask_pii_for_prompt(text: str) -> str:
@@ -72,32 +92,36 @@ def validate_scenario_payload(
     invoice_id = str(payload.get("invoice_id") or "").strip()
     delay_raw = payload.get("delay_days")
     if invoice_id not in allowed_invoice_ids:
-        raise ValueError(f"invoice_id '{invoice_id}' không thuộc hồ sơ đang phân tích")
-    try:
-        delay_days = int(delay_raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("delay_days phải là số nguyên từ 1 đến 28") from exc
-    if not 1 <= delay_days <= 28:
+        raise ValueError("Mã hóa đơn không thuộc hồ sơ đang phân tích")
+    if type(delay_raw) is not int or not 1 <= delay_raw <= 28:
         raise ValueError("delay_days phải nằm trong khoảng 1 đến 28")
-    return invoice_id, delay_days
+    return invoice_id, delay_raw
 
 
-def parse_delay_days_from_text(text: str) -> int | None:
-    """Extract 'chậm N ngày' style delay from free text (fallback parser helper)."""
-    match = _DELAY_PATTERN.search(text)
-    if not match:
-        return None
-    days = int(match.group(1))
-    return days if 1 <= days <= 28 else None
+def normalize_vietnamese(text: str) -> str:
+    normalized = unicodedata.normalize("NFD", text.lower().replace("Đ", "D").replace("đ", "d"))
+    return " ".join("".join(c for c in normalized if not unicodedata.combining(c)).split())
 
 
 def extract_raw_delay_days_from_text(text: str) -> int | None:
-    """Extract raw integer day count from free text (including out-of-range values)."""
-    match = _DELAY_PATTERN.search(text)
-    return int(match.group(1)) if match else None
+    """Return a single stated duration. Ambiguous durations require clarification."""
+    normalized = normalize_vietnamese(text)
+    if _DELAY_RANGE.search(normalized):
+        return None
+    values = {15} if re.search(r"\bnua thang\b", normalized) else set()
+    for match in _DELAY_PATTERN.finditer(normalized):
+        count = match["count"]
+        if count.lstrip("-").isdigit():
+            amount = int(count)
+        elif "muoi" in count:
+            prefix, _, unit = count.partition("muoi")
+            amount = (20 if prefix else 10) + _NUMBER_WORDS.get(unit.strip(), 0)
+        else:
+            amount = _NUMBER_WORDS[count]
+        values.add(amount * (7 if match["unit"] in {"tuan", "week", "weeks"} else 1))
+    return next(iter(values)) if len(values) == 1 else None
 
 
-def extract_explicit_invoice_token(text: str) -> str | None:
-    """Extract an explicit invoice/order code such as AR-0009-01 or HD-0042 if present."""
-    match = _INVOICE_TOKEN_PATTERN.search(text)
-    return match.group(0).upper() if match else None
+def extract_invoice_tokens(text: str) -> set[str]:
+    """Extract exact invoice/order codes such as AR-0009-01 or HD-0042."""
+    return {match.group(0).upper() for match in _INVOICE_TOKEN_PATTERN.finditer(text)}

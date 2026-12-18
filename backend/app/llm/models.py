@@ -7,14 +7,37 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
-from app.diagnosis.models import DiagnosisReport
+from app.diagnosis.models import DiagnosisReport, OptimizeResponse
 from app.stress.models import StressTestResponse
+
+AdvisoryAction = Literal["stress_test", "clarify", "explain", "optimize", "unknown"]
+
+
+class AdvisoryPlan(BaseModel):
+    action: AdvisoryAction
+    invoice_id: str | None = None
+    delay_days: int | None = Field(default=None, strict=True)
+
+
+class AdvisoryScenarioContext(BaseModel):
+    """Previous scenario in the current case and client conversation."""
+
+    sme_id: str = Field(min_length=1, max_length=32)
+    invoice_id: str = Field(min_length=1, max_length=100)
+    delay_days: int | None = Field(default=None, ge=1, le=28)
 
 
 class AdvisoryChatRequest(BaseModel):
     """Free-text question from the RM."""
 
     message: str = Field(min_length=1, max_length=2000)
+    context: AdvisoryScenarioContext | None = None
+
+
+class ScenarioClarification(BaseModel):
+    candidate_invoice_ids: list[str]
+    invoice_id: str | None = None
+    delay_days: int | None = None
 
 
 class ManualFallbackOption(BaseModel):
@@ -64,7 +87,7 @@ class AdvisoryChatResponse(BaseModel):
     as_of_date: str = AS_OF_DATE
     disclaimer: str = NON_APPROVAL_DISCLAIMER
     sme_id: str
-    action: str
+    action: AdvisoryAction
     reply: str
     llm_used: bool
     trace_id: str | None = None
@@ -74,3 +97,6 @@ class AdvisoryChatResponse(BaseModel):
     manual_fallback: ManualFallbackOption | None = None
     stress_result: StressTestResponse | None = None
     diagnosis: DiagnosisReport | None = None
+    optimization: OptimizeResponse | None = None
+    clarification: ScenarioClarification | None = None
+    tool_runs: list[str] = Field(default_factory=list)

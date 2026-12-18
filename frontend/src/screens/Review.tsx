@@ -441,6 +441,8 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
                   </strong>
                 </p>
               )}
+              {advisory.recommended_product?.risk_note && !advisory.recommended_product.ready &&
+                <p className="muted small">{advisory.recommended_product.risk_note}</p>}
               {hasLoanAdvice && advisory.repayment_sources.length > 0 && <><h4>Nguồn trả nợ</h4><ul className="item-list compact">
                 {advisory.repayment_sources.map((source) => <li key={source.record_id}><span>{source.record_id}</span><Money value={source.amount_vnd} /></li>)}
               </ul></>}

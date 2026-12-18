@@ -2,83 +2,110 @@
 
 from __future__ import annotations
 
+import re
+from decimal import Decimal
 from typing import Any
 
 from app.cashflow.models import CaseCashflowAnalysis
-from app.diagnosis.models import DiagnosisReport
+from app.diagnosis.models import DiagnosisReport, OptimizeLeverRequest
 from app.llm.guardrails import (
-    extract_explicit_invoice_token,
+    extract_invoice_tokens,
     extract_raw_delay_days_from_text,
-    parse_delay_days_from_text,
+    normalize_vietnamese,
 )
-from app.llm.models import SuggestedScenario
+from app.llm.models import AdvisoryScenarioContext, SuggestedScenario
 from app.stress.models import StressTestResponse
 
-_STRESS_HINTS = ("chậm", "cham", "trễ", "tre", "delay", "stress", "nếu về muộn", "về muộn")
-_SEMANTIC_CANDIDATE_HINTS = (
-    "lớn nhất",
-    "lon nhat",
-    "nguồn trả",
-    "nguon tra",
-    "nguồn thu",
-    "nguon thu",
-    "hóa đơn đầu",
-    "hoa don",
-    "khoản thu",
-    "khoan thu",
-    "chính",
+_STRESS_HINT = re.compile(r"\b(?:cham|tre|delay|stress|ve muon)\b")
+_MAIN_SOURCE_HINTS = ("nguon thu chinh", "nguon tra chinh", "nguon tra no chinh")
+_EXPLAIN_HINTS = ("vi sao", "tai sao", "nguyen nhan", "giai thich", "why")
+_OPTIMIZE_HINTS = (
+    "giam vay",
+    "giam nhu cau vay",
+    "khong vay",
+    "phi tin dung",
+    "toi uu",
+    "thu som",
+    "dan no",
+    "gian no",
+    "von chu",
 )
-_EXPLAIN_HINTS = ("vì sao", "tại sao", "nguyên nhân", "giải thích", "why")
-_OPTIMIZE_HINTS = ("giảm vay", "không vay", "phi tín dụng", "tối ưu", "thu sớm", "dãn nợ")
+_FOLLOW_UP_HINTS = ("tang len", "giam xuong", "doi sang", "doi thanh", "khoan nay", "hoa don nay")
 
 
 def parse_rm_question(
     message: str,
     candidate_invoice_ids: list[str],
     preferred_invoice_id: str | None = None,
+    context: AdvisoryScenarioContext | None = None,
 ) -> dict[str, Any]:
     """Map a free-text RM question to a structured action without any LLM call."""
-    text = message.strip()
-    lowered = text.lower()
-
-    invoice_id = next((cid for cid in candidate_invoice_ids if cid.lower() in lowered), None)
-    if invoice_id is None:
-        explicit_token = extract_explicit_invoice_token(text)
-        if explicit_token is not None:
-            invoice_id = explicit_token
-        elif (
-            candidate_invoice_ids
-            and (
-                any(hint in lowered for hint in _SEMANTIC_CANDIDATE_HINTS)
-                or any(hint in lowered for hint in _STRESS_HINTS)
-            )
-            and (
-                extract_raw_delay_days_from_text(text) is not None
-                or any(hint in lowered for hint in _STRESS_HINTS)
-            )
-        ):
-            invoice_id = (
-                preferred_invoice_id
-                if preferred_invoice_id in candidate_invoice_ids
-                else candidate_invoice_ids[0]
-            )
-
-    delay_days = parse_delay_days_from_text(text)
-    raw_delay_days = extract_raw_delay_days_from_text(text)
-    effective_days = (
-        raw_delay_days if (raw_delay_days is not None and delay_days is None) else (delay_days or 7)
+    lowered = normalize_vietnamese(message)
+    delay_days = extract_raw_delay_days_from_text(message)
+    explicit = extract_invoice_tokens(message)
+    suffix = re.search(r"\bhoa don\s+(?:so\s+)?(\d{2,6})\b", lowered)
+    follow_up = context is not None and (
+        any(hint in lowered for hint in _FOLLOW_UP_HINTS)
+        or (context.delay_days is None and delay_days is not None)
     )
-    if invoice_id and raw_delay_days is not None:
-        return {"action": "stress_test", "invoice_id": invoice_id, "delay_days": effective_days}
-    if any(hint in lowered for hint in _STRESS_HINTS) and (
-        invoice_id or raw_delay_days is not None
+    if _STRESS_HINT.search(lowered) or (
+        delay_days is not None
+        and (explicit or suffix or follow_up)
+        and not any(hint in lowered for hint in _OPTIMIZE_HINTS)
     ):
-        return {"action": "stress_test", "invoice_id": invoice_id, "delay_days": effective_days}
+        by_upper = {cid.upper(): cid for cid in candidate_invoice_ids}
+        invoice_id = None
+        if len(explicit) == 1:
+            token = next(iter(explicit))
+            invoice_id = by_upper.get(token, token)
+        elif suffix and not explicit:
+            matches = [cid for cid in candidate_invoice_ids if cid.endswith("-" + suffix[1])]
+            if len(matches) == 1:
+                invoice_id = matches[0]
+        elif not explicit and candidate_invoice_ids:
+            if "lon nhat" in lowered or "hoa don dau" in lowered:
+                invoice_id = candidate_invoice_ids[0]
+            elif any(hint in lowered for hint in _MAIN_SOURCE_HINTS):
+                invoice_id = preferred_invoice_id
+            elif follow_up and context and context.invoice_id in candidate_invoice_ids:
+                invoice_id = context.invoice_id
+            elif len(candidate_invoice_ids) == 1:
+                invoice_id = candidate_invoice_ids[0]
+        if invoice_id is None or delay_days is None:
+            return {"action": "clarify", "invoice_id": invoice_id, "delay_days": delay_days}
+        return {"action": "stress_test", "invoice_id": invoice_id, "delay_days": delay_days}
     if any(hint in lowered for hint in _OPTIMIZE_HINTS):
         return {"action": "optimize", "invoice_id": None, "delay_days": None}
     if any(hint in lowered for hint in _EXPLAIN_HINTS):
         return {"action": "explain", "invoice_id": None, "delay_days": None}
     return {"action": "unknown", "invoice_id": None, "delay_days": None}
+
+
+def parse_optimization_lever(message: str) -> OptimizeLeverRequest | None:
+    """Parse only explicitly stated optimization inputs for a one-lever simulation."""
+    lowered = normalize_vietnamese(message)
+    if "thu som" in lowered:
+        invoices = extract_invoice_tokens(message)
+        discount = re.search(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*%", lowered)
+        if len(invoices) == 1 and (discount or "khong chiet khau" in lowered):
+            rate = float(discount[1].replace(",", ".")) / 100 if discount else 0
+            return OptimizeLeverRequest(
+                lever="thu_som_cong_no",
+                invoice_ids=sorted(invoices),
+                discount_pct=rate,
+            )
+    if "dan no" in lowered or "gian no" in lowered:
+        bills = re.findall(r"\b(?:AP|BILL)[-_][A-Z0-9_-]+\b", message.upper())
+        delay_days = extract_raw_delay_days_from_text(message)
+        if len(bills) == 1 and delay_days is not None:
+            return OptimizeLeverRequest(lever="dan_no_ncc", bill_ids=bills, extra_days=delay_days)
+    if "von chu" in lowered:
+        amount = re.search(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(trieu|ty)\b", lowered)
+        if amount:
+            scale = 1_000_000 if amount[2] == "trieu" else 1_000_000_000
+            vnd = int(Decimal(amount[1].replace(",", ".")) * scale)
+            return OptimizeLeverRequest(lever="von_chu", amount_vnd=vnd)
+    return None
 
 
 def pick_preferred_candidate_id(analysis: CaseCashflowAnalysis) -> str | None:
@@ -164,7 +191,8 @@ def narrate_analysis(analysis: CaseCashflowAnalysis) -> str:
         )
         lines.append(
             f"Phương án dẫn đầu: {top.ma_san_pham} — {top.amount_vnd:,} VND, "
-            f"chi phí ước tính {top.estimated_cost_vnd:,} VND. Nguồn trả nợ: {sources}."
+            f"chi phí ước tính {top.estimated_cost_vnd or 0:,} VND. "
+            f"Nguồn trả nợ: {sources or 'chưa xác định'}."
         )
     if analysis.vpbank_alternative:
         alt = analysis.vpbank_alternative
@@ -208,12 +236,16 @@ def narrate_stress_result(result: StressTestResponse) -> str:
             f"tuần âm đầu tiên: {comp.baseline_first_negative_week or 'không'} → "
             f"{comp.stressed_first_negative_week or 'không'}."
         )
-    if result.repayment_broken:
-        lines.append("Kịch bản xấu làm ĐỨT nguồn trả nợ của phương án dẫn đầu.")
-    elif result.risk_increased:
+    status_text = {
+        "broken": "Phương án gốc không còn đáp ứng trong kịch bản này.",
+        "safe": "Phương án gốc vẫn đáp ứng theo mô phỏng số dư cuối tuần.",
+        "no_baseline_plan": "Hồ sơ gốc chưa có phương án vay khả thi.",
+        "insufficient_evidence": "Khoản thu vượt tuần 26, cần thêm dữ liệu để đánh giá nguồn trả.",
+        "not_applicable": "Hồ sơ gốc không khuyến nghị vay.",
+    }
+    lines.append(status_text[result.repayment_status])
+    if result.risk_increased:
         lines.append("Rủi ro thanh khoản/nhu cầu vốn TĂNG dưới kịch bản chậm thu.")
-    else:
-        lines.append("Nguồn trả nợ vẫn an toàn dưới kịch bản xấu.")
 
     if result.affected_repayment_sources:
         lines.append("Nguồn trả nợ bị ảnh hưởng:")

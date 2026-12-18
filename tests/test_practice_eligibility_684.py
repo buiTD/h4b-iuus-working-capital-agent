@@ -18,9 +18,12 @@ DEFAULT_PRACTICE_CSV = DATA_ROOT / "practice_set" / "practice_t1_eligibility.csv
 def _locate_practice_assets() -> tuple[Path, Path] | None:
     env_db = os.environ.get("H4B_REAL_DATA_DB", "").strip()
     db_path = Path(env_db).expanduser().resolve() if env_db else DEFAULT_REAL_DB
-    if not db_path.exists() or not DEFAULT_PRACTICE_CSV.exists():
+    csv_path = db_path.parent.parent / "practice_set" / DEFAULT_PRACTICE_CSV.name
+    if not csv_path.exists():
+        csv_path = DEFAULT_PRACTICE_CSV
+    if not db_path.exists() or not csv_path.exists():
         return None
-    return db_path, DEFAULT_PRACTICE_CSV
+    return db_path, csv_path
 
 
 ASSETS = _locate_practice_assets()

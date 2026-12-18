@@ -11,6 +11,13 @@ from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import NonCreditLever
 
 DEFAULT_DELAY_PRESETS: tuple[int, ...] = (7, 14, 28)
+RepaymentStatus = Literal[
+    "safe",
+    "broken",
+    "no_baseline_plan",
+    "insufficient_evidence",
+    "not_applicable",
+]
 
 
 class StressTestRequest(BaseModel):
@@ -27,6 +34,7 @@ class AdjustmentSuggestion(BaseModel):
         "giu_nguyen",
         "giam_so_tien_vay",
         "rut_ngan_ky_han",
+        "doi_phuong_an",
         "yeu_cau_dat_coc",
         "khong_nen_vay",
     ]
@@ -72,6 +80,15 @@ class AffectedRepaymentSource(BaseModel):
     detail: str
 
 
+class RetestAttempt(BaseModel):
+    product_id: str
+    amount_vnd: int
+    payoff_date: str | None = None
+    feasible: bool
+    reason: str
+    repayment_source_ids: list[str] = Field(default_factory=list)
+
+
 class StressTestResponse(BaseModel):
     """Baseline vs stressed analysis with automatic adjustment suggestions."""
 
@@ -85,12 +102,14 @@ class StressTestResponse(BaseModel):
     baseline_top: ProductOptionEvaluation | None
     stressed_top: ProductOptionEvaluation | None
     repayment_broken: bool
+    repayment_status: RepaymentStatus
     risk_increased: bool = False
     mapping_status: Literal["verified", "horizon_exceeded"] = "verified"
     comparison: StressComparison | None = None
     affected_repayment_sources: list[AffectedRepaymentSource] = Field(default_factory=list)
     non_credit_alternatives: list[NonCreditLever] = Field(default_factory=list)
     adjustments: list[AdjustmentSuggestion] = Field(default_factory=list)
+    retest_attempts: list[RetestAttempt] = Field(default_factory=list)
     stressed_analysis: CaseCashflowAnalysis
 
 

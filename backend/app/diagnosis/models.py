@@ -69,6 +69,12 @@ class OptimizeRequest(BaseModel):
     levers: list[OptimizeLeverRequest] = Field(min_length=1)
 
 
+class DeferredPayable(BaseModel):
+    bill_id: str
+    amount_vnd: int
+    revised_due_date: str
+
+
 class OptimizeResponse(BaseModel):
     """Funding need before/after applying the selected non-credit levers."""
 
@@ -81,6 +87,9 @@ class OptimizeResponse(BaseModel):
     funding_need_after_13w_vnd: int
     funding_need_after_26w_vnd: int
     reduction_vnd: int
+    delta_vnd: int
+    direction: Literal["increased", "decreased", "unchanged"]
+    payables_after_horizon: list[DeferredPayable] = Field(default_factory=list)
     applied_levers: list[str] = Field(default_factory=list)
     forecast_after: CashflowForecast
     provenance: Provenance
