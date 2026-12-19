@@ -244,13 +244,28 @@ def narrate_stress_result(result: StressTestResponse) -> str:
         "not_applicable": "Hồ sơ gốc không khuyến nghị vay.",
     }
     lines.append(status_text[result.repayment_status])
+    original = result.original_under_stress
+    if result.repayment_broken and original and original.funding_gap_vnd:
+        lines.append(
+            f"Giữ nguyên khoản vay sẽ còn thiếu {original.funding_gap_vnd:,} VND "
+            "so với nhu cầu vốn có tính dự phòng."
+        )
+    revised = result.recalculated_repayment
+    if revised and result.stressed_top and result.stressed_top.ready:
+        lines.append(
+            f"Phương án tính lại đạt kiểm tra theo tuần với khoản vay "
+            f"{revised.principal_vnd:,} VND, tất toán dự kiến {revised.payoff_date}."
+        )
     if result.risk_increased:
         lines.append("Rủi ro thanh khoản/nhu cầu vốn TĂNG dưới kịch bản chậm thu.")
 
     if result.affected_repayment_sources:
-        lines.append("Nguồn trả nợ bị ảnh hưởng:")
-        for src in result.affected_repayment_sources[:3]:
-            lines.append(f"- {src.record_id} ({src.amount_vnd:,} VND, {src.impact}): {src.detail}")
+        lines.append("Thay đổi ở các khoản thu:")
+        affected = sorted(
+            result.affected_repayment_sources, key=lambda source: source.record_id != sc.invoice_id
+        )
+        for src in affected[:3]:
+            lines.append(f"- {src.record_id} ({src.amount_vnd:,} VND). {src.detail}")
 
     if result.non_credit_alternatives:
         lines.append("Phương án phi tín dụng ưu tiên (Vay ít hơn / Không vay):")
@@ -260,5 +275,7 @@ def narrate_stress_result(result: StressTestResponse) -> str:
             )
 
     for suggestion in result.adjustments:
-        lines.append(f"- [{suggestion.action}] {suggestion.detail}")
+        lines.append(f"- {suggestion.detail}")
+    if result.stressed_analysis.missing_credit_docs:
+        lines.append("Hồ sơ còn thiếu: " + ", ".join(result.stressed_analysis.missing_credit_docs))
     return "\n".join(lines)

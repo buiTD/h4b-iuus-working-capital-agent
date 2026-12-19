@@ -52,6 +52,18 @@ def test_stress_endpoint_validates_input(client: TestClient, synthetic_db_path: 
     assert ok.json()["repayment_status"] == "broken"
     assert ok.json()["stressed_top"]["ready"] is True
     assert 1 <= len(ok.json()["retest_attempts"]) <= 3
+    checks = ok.json()
+    for name in ("baseline_repayment", "original_under_stress", "recalculated_repayment"):
+        row = checks[name]
+        assert row["before_payment_vnd"] == (
+            row["opening_balance_vnd"]
+            + row["inflow_vnd"]
+            - row["outflow_vnd"]
+            + row["principal_vnd"]
+        )
+        assert row["after_payment_vnd"] == (
+            row["before_payment_vnd"] - row["principal_vnd"] - row["cost_vnd"]
+        )
 
     bad_invoice = client.post(
         "/api/v1/stress-test/SME_TRADING",
@@ -84,6 +96,7 @@ def _option(
         first_reason="",
         amount_vnd=amount,
         estimated_cost_vnd=fee,
+        repayment_basis="named_receipts",
         ready=ready,
         risk_note="",
         repayment_sources=(
@@ -121,6 +134,23 @@ def test_broken_repayment_triggers_borrow_less_suggestion(synthetic_db_path: Pat
     assert "giam_so_tien_vay" in actions
     assert "doi_phuong_an" in actions
     assert "yeu_cau_dat_coc" in actions
+
+
+def test_cashflow_recovery_retest_does_not_cap_loan_by_named_receipts(
+    synthetic_db_path: Path,
+) -> None:
+    _seed_full_26_weeks(synthetic_db_path)
+    orch = StressTestOrchestrator(synthetic_db_path)
+    baseline = orch._engine.analyze("SME_TRADING")
+    stressed = orch._engine.analyze("SME_TRADING", scenario=("AR-T-1", 14))
+    baseline.top_option = _option("P-EXIST", ready=True)
+    updated = _option("P-EXIST", ready=True, amount=300_000_000, source_total=190_000_000)
+    updated.repayment_basis = "cashflow_recovery"
+    stressed.top_option = updated
+    stressed.ranked_options = [updated]
+
+    actions = [item.action for item in orch._suggest_adjustments(baseline, stressed, "broken")]
+    assert actions == ["dieu_chinh_phuong_an", "yeu_cau_dat_coc"]
 
 
 def test_broken_repayment_without_survivor_recommends_no_borrow(

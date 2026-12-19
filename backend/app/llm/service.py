@@ -34,6 +34,7 @@ from app.llm.models import (
     AdvisoryChatResponse,
     AdvisoryPlan,
     AdvisoryScenarioContext,
+    FallbackReason,
     ManualFallbackOption,
     ScenarioClarification,
     ScenarioTraceOut,
@@ -63,6 +64,7 @@ class _ParseOutcome:
     status: TraceStatus
     timed_out: bool = False
     error_detail: str | None = None
+    fallback_reason: FallbackReason | None = None
 
 
 class AdvisoryService:
@@ -234,6 +236,7 @@ class AdvisoryService:
             action=action,
             reply=sanitize_output(reply, NON_APPROVAL_DISCLAIMER),
             llm_used=outcome.llm_used,
+            fallback_reason=outcome.fallback_reason,
             trace_id=trace.trace_id if trace else None,
             trace_mode=outcome.mode,
             trace_status=outcome.status,
@@ -264,6 +267,7 @@ class AdvisoryService:
                 llm_used=False,
                 mode="fallback",
                 status="fallback_success",
+                fallback_reason="not_configured",
             )
 
         context = self._build_untrusted_context(analysis)
@@ -279,7 +283,14 @@ class AdvisoryService:
             plan = AdvisoryPlan.model_validate(self._llm.complete_json(messages))
             if local.action in {"stress_test", "clarify", "optimize"}:
                 if plan != local:
-                    return _ParseOutcome(local, False, "fallback", "fallback_success")
+                    return _ParseOutcome(
+                        local,
+                        False,
+                        "fallback",
+                        "fallback_success",
+                        error_detail="scenario_mismatch",
+                        fallback_reason="scenario_mismatch",
+                    )
             elif plan.action in {"stress_test", "clarify"}:
                 # A model may identify the intent, but parameters must be grounded in the request.
                 grounded = AdvisoryPlan.model_validate(
@@ -291,7 +302,14 @@ class AdvisoryService:
                     )
                 )
                 if plan != grounded:
-                    return _ParseOutcome(grounded, False, "fallback", "fallback_success")
+                    return _ParseOutcome(
+                        grounded,
+                        False,
+                        "fallback",
+                        "fallback_success",
+                        error_detail="scenario_mismatch",
+                        fallback_reason="scenario_mismatch",
+                    )
             return _ParseOutcome(
                 plan=plan,
                 llm_used=True,
@@ -307,6 +325,7 @@ class AdvisoryService:
                 status="timeout",
                 timed_out=True,
                 error_detail="LLM timeout",
+                fallback_reason="timeout",
             )
         except LLMNotConfiguredError:
             logger.info("LLM not configured at call time")
@@ -315,6 +334,7 @@ class AdvisoryService:
                 llm_used=False,
                 mode="fallback",
                 status="fallback_success",
+                fallback_reason="not_configured",
             )
         except (LLMInvalidOutputError, LLMCallError, ValueError) as exc:
             logger.warning("LLM parse failed, using fallback parser: %s", type(exc).__name__)
@@ -327,6 +347,9 @@ class AdvisoryService:
                 mode="error_fallback",
                 status=status_val,
                 error_detail=type(exc).__name__,
+                fallback_reason="provider_error"
+                if isinstance(exc, LLMCallError)
+                else "invalid_output",
             )
 
     @staticmethod

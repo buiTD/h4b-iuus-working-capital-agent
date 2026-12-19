@@ -11,6 +11,9 @@ from app.diagnosis.models import DiagnosisReport, OptimizeResponse
 from app.stress.models import StressTestResponse
 
 AdvisoryAction = Literal["stress_test", "clarify", "explain", "optimize", "unknown"]
+FallbackReason = Literal[
+    "not_configured", "timeout", "provider_error", "invalid_output", "scenario_mismatch"
+]
 
 
 class AdvisoryPlan(BaseModel):
@@ -90,6 +93,7 @@ class AdvisoryChatResponse(BaseModel):
     action: AdvisoryAction
     reply: str
     llm_used: bool
+    fallback_reason: FallbackReason | None = None
     trace_id: str | None = None
     trace_mode: str = "fallback"
     trace_status: str = "fallback_success"

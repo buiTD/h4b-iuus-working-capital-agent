@@ -42,7 +42,8 @@ export const ADJUSTMENT: Record<string, LabelDef> = {
   giu_nguyen: { label: "Giữ nguyên", tone: "ok" },
   giam_so_tien_vay: { label: "Giảm số tiền vay", tone: "warn" },
   rut_ngan_ky_han: { label: "Rút ngắn kỳ hạn", tone: "warn" },
-  doi_phuong_an: { label: "Thử phương án khác", tone: "info" },
+  dieu_chinh_phuong_an: { label: "Điều chỉnh phương án hiện tại", tone: "info" },
+  doi_phuong_an: { label: "Đổi sản phẩm", tone: "info" },
   yeu_cau_dat_coc: { label: "Yêu cầu đặt cọc", tone: "warn" },
   khong_nen_vay: { label: "Không nên vay", tone: "danger" },
 };
@@ -75,7 +76,7 @@ export const LEVER: Record<string, string> = {
 
 export const IMPACT: Record<string, LabelDef> = {
   delayed: { label: "Bị chậm", tone: "warn" },
-  dropped: { label: "Rơi khỏi kỳ", tone: "danger" },
+  dropped: { label: "Rời danh sách", tone: "warn" },
   retained: { label: "Giữ nguyên", tone: "ok" },
   added: { label: "Bổ sung", tone: "info" },
 };
@@ -107,8 +108,8 @@ export const SOURCE_KIND: Record<string, string> = {
 };
 
 export const SCOPE: Record<string, string> = {
-  cic: "CIC (lịch sử tín dụng)",
-  core_banking: "Core Banking (tài khoản, sao kê)",
+  cic: "Thông tin tín dụng (CIC)",
+  core_banking: "Tài khoản và sao kê",
   e_invoice: "Hóa đơn điện tử",
 };
 

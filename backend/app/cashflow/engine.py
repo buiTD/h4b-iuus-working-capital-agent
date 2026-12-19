@@ -453,10 +453,12 @@ class CashflowAnalysisEngine:
         days_used: int | None = None
         repay_feasible = False
 
-        if (
+        cashflow_based = (
             product.nguon_tai_san in CASHFLOW_BASED_SOURCES
             and product.ma_san_pham not in SOURCE_DATED_OVERRIDES
-        ):
+        )
+        row.repayment_basis = "cashflow_recovery" if cashflow_based else "named_receipts"
+        if cashflow_based:
             recovery = next(
                 (
                     w

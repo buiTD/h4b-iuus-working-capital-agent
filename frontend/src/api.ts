@@ -239,6 +239,22 @@ export interface AffectedRepaymentSource {
   detail: string;
 }
 
+export interface RepaymentBreakdown {
+  draw_date: string;
+  payoff_date: string;
+  week_end: string;
+  opening_balance_vnd: number;
+  inflow_vnd: number;
+  outflow_vnd: number;
+  principal_vnd: number;
+  cost_vnd: number;
+  before_payment_vnd: number;
+  after_payment_vnd: number;
+  lowest_after_payment_vnd: number;
+  safety_buffer_vnd: number;
+  funding_gap_vnd: number;
+}
+
 export interface StressResult {
   scenario: {
     invoice_id: string;
@@ -256,6 +272,9 @@ export interface StressResult {
   risk_increased: boolean;
   mapping_status?: "verified" | "horizon_exceeded";
   comparison: StressComparison | null;
+  baseline_repayment?: RepaymentBreakdown | null;
+  original_under_stress?: RepaymentBreakdown | null;
+  recalculated_repayment?: RepaymentBreakdown | null;
   affected_repayment_sources: AffectedRepaymentSource[];
   non_credit_alternatives: Lever[];
   adjustments: Adjustment[];
@@ -315,6 +334,7 @@ export interface ChatResponse {
   action: string;
   reply: string;
   llm_used: boolean;
+  fallback_reason?: "not_configured" | "timeout" | "provider_error" | "invalid_output" | "scenario_mismatch" | null;
   trace_id?: string | null;
   trace_mode?: string;
   trace_status?: string;
@@ -491,6 +511,7 @@ export const api = {
       `/api/v1/stress-test/${smeId}/presets${invoiceId ? `?invoice_id=${encodeURIComponent(invoiceId)}` : ""}`,
       { method: "POST" },
     ),
+  advisoryStatus: () => request<{ llm_configured: boolean }>("/api/v1/advisory/status"),
   chat: (smeId: string, message: string, context?: AdvisoryScenarioContext) =>
     request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
       method: "POST",
@@ -575,11 +596,15 @@ export const api = {
     ),
 };
 
-export function fmtVnd(value: number | null | undefined): string {
+export function fmtVnd(value: number | null | undefined, precision = 3): string {
   if (value === null || value === undefined) return "—";
   const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)} tỷ`;
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} tr`;
+  if (abs >= 1_000_000_000) {
+    return (value / 1_000_000_000).toLocaleString("vi-VN", { maximumFractionDigits: precision }) + " tỷ";
+  }
+  if (abs >= 1_000_000) {
+    return (value / 1_000_000).toLocaleString("vi-VN", { maximumFractionDigits: 1 }) + " triệu";
+  }
   return `${value.toLocaleString("vi-VN")} đ`;
 }
 

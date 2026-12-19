@@ -124,6 +124,16 @@ NHIỆM VỤ: Phân tích câu hỏi của RM và trả về DUY NHẤT một JS
   `trace_status`, kết quả deterministic fallback, và object `manual_fallback`
   (`endpoint: /api/v1/stress-test/{sme_id}`, `suggested_invoice_id`, `suggested_delay_days`,
   `candidate_invoice_ids`) để RM bấm chạy thủ công ngay trên UI.
+- `GET /api/v1/advisory/status` chỉ trả `llm_configured` từ cấu hình máy chủ. Khi kiểm tra
+  môi trường thi, dùng một câu hỏi trên hồ sơ demo đã cấp quyền và xác nhận lượt đó có
+  `llm_used=true`, `trace_mode=llm` và tên mô hình trong trace. Cấu hình provider dùng
+  `LLM_API_KEY`, `LLM_MODEL` và `LLM_BASE_URL` phía máy chủ.
+- `fallback_reason` phân biệt thiếu cấu hình, timeout, lỗi dịch vụ, phản hồi không hợp lệ
+  và lệch kịch bản. Khi kết quả phân tích thiếu bằng chứng, trợ lý nêu dữ liệu hoặc hồ sơ
+  cần bổ sung từ kết quả của công cụ.
+- Với câu hỏi stress có nhiều ý, trợ lý dùng kết quả dự báo cơ sở, mô phỏng lại theo hóa
+  đơn và số ngày đã xác thực, rồi giải thích chênh lệch, khoản vay gốc, phương án tính lại
+  và hồ sơ còn thiếu. Bước kiểm tra lại duyệt tối đa ba phương án đã được tính và xếp hạng.
 
 ## 8. Ma trận Edge Cases (T-10)
 
