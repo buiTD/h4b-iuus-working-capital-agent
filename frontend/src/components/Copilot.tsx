@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, BookOpen, Send, ShieldCheck, Sparkles, X } from "lucide-react";
 import { api, ChatResponse, StressResult } from "../api";
 import { repaymentVerdict } from "../labels";
@@ -17,15 +17,23 @@ const TOOL_LABELS: Record<string, string> = {
   non_credit_simulation: "Mô phỏng phương án phi tín dụng",
 };
 
+const FALLBACK_LABELS = {
+  not_configured: "Môi trường này chưa cấu hình AI.",
+  timeout: "Dịch vụ AI phản hồi quá thời gian chờ.",
+  provider_error: "Dịch vụ AI đang gặp lỗi.",
+  invalid_output: "Phản hồi của AI không đạt kiểm tra dữ liệu.",
+  scenario_mismatch: "Cách AI hiểu câu hỏi chưa khớp với hóa đơn hoặc yêu cầu đã kiểm tra.",
+};
+
 interface Props {
   smeId: string;
   onClose: () => void;
   onStress: (result: StressResult) => void;
   onManual: (draft: { invoiceId: string | null; days: number }) => void;
-  onReview: (result: StressResult) => void;
+  viewedScenario: StressResult | null;
 }
 
-export default function Copilot({ smeId, onClose, onStress, onManual, onReview }: Props) {
+export default function Copilot({ smeId, onClose, onStress, onManual, viewedScenario }: Props) {
   const [input, setInput] = useState("");
   const [question, setQuestion] = useState("");
   const [reply, setReply] = useState<ChatResponse | null>(null);
@@ -33,14 +41,24 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
   const [priorStress, setPriorStress] = useState<StressResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [llmConfigured, setLlmConfigured] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    void api.advisoryStatus().then((status) => {
+      if (current) setLlmConfigured(status.llm_configured);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, []);
 
   const ask = async (value: string) => {
     const message = value.trim();
     if (busy || !message) return;
     const pendingInvoice = reply?.clarification?.invoice_id;
+    const previous = lastStress ?? viewedScenario;
     const context = pendingInvoice
       ? { sme_id: smeId, invoice_id: pendingInvoice, delay_days: null }
-      : lastStress && { sme_id: smeId, invoice_id: lastStress.scenario.invoice_id, delay_days: lastStress.scenario.delay_days };
+      : previous && { sme_id: smeId, invoice_id: previous.scenario.invoice_id, delay_days: previous.scenario.delay_days };
     setInput("");
     setQuestion(message);
     setReply(null);
@@ -50,8 +68,8 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
       const answer = await api.chat(smeId, message, context ?? undefined);
       const scenario = answer.stress_result;
       if (scenario) {
-        setPriorStress(lastStress?.scenario.invoice_id === scenario.scenario.invoice_id
-          && lastStress.scenario.delay_days !== scenario.scenario.delay_days ? lastStress : null);
+        setPriorStress(previous?.scenario.invoice_id === scenario.scenario.invoice_id
+          && previous.scenario.delay_days !== scenario.scenario.delay_days ? previous : null);
         setLastStress(scenario);
       }
       setReply(answer);
@@ -71,6 +89,8 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
   const fallback = reply?.manual_fallback;
   const clarification = reply?.clarification;
   const comparison = result?.comparison;
+  const applied = Boolean(result && viewedScenario?.scenario.invoice_id === result.scenario.invoice_id
+    && viewedScenario.scenario.delay_days === result.scenario.delay_days);
   const chartMax = Math.max(1, comparison?.baseline_funding_need_26w_vnd ?? 0, comparison?.stressed_funding_need_26w_vnd ?? 0);
 
   return (
@@ -83,7 +103,8 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
       <div className="copilot-scroll">
         <div className="copilot-intro">
           <h3>Thử kịch bản khoản thu về chậm</h3>
-          <p>Nhập mã hóa đơn và số ngày chậm để engine tính lại dòng tiền và nguồn trả nợ.</p>
+          <p>Nhập mã hóa đơn và số ngày chậm để tính lại dòng tiền và nguồn trả nợ.</p>
+          {llmConfigured !== null && <p className="muted small">{llmConfigured ? "Đã cấu hình AI để đọc câu hỏi" : "Đang dùng phân tích theo quy tắc"}</p>}
         </div>
         <div className="copilot-prompts">
           <h3>Câu hỏi gợi ý</h3>
@@ -97,10 +118,11 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
           {busy && <div className="copilot-answer"><Spinner label="Đang xử lý yêu cầu…" /></div>}
           {error !== null && <ErrorNotice error={error} />}
           {reply && <div className="copilot-answer">
-            <div className="copilot-response-label"><Sparkles size={15} /> {reply.llm_used ? "Phản hồi AI" : "Phản hồi từ engine"}</div>
+            <div className="copilot-response-label"><Sparkles size={15} /> {reply.llm_used ? "AI đọc câu hỏi · hệ thống tính số liệu" : "Phân tích theo quy tắc"}</div>
+            {reply.fallback_reason && <p className="muted small">{FALLBACK_LABELS[reply.fallback_reason]}</p>}
             {result ? <>
               <LabelBadge def={repaymentVerdict(result)} />
-              <p>Kịch bản chậm {result.scenario.delay_days} ngày.
+              <p><strong>Trợ lý vừa mô phỏng chậm {result.scenario.delay_days} ngày.</strong>
                 {result.risk_increased && " Nhu cầu vốn hoặc rủi ro thanh khoản tăng."}
               </p>
             </> : <p className="copilot-reply-text">{reply.reply}</p>}
@@ -126,8 +148,10 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
             </p>}
             {result && <div className="copilot-result-actions">
               <span className="copilot-source"><BookOpen size={14} /> {result.scenario.invoice_id}</span>
-              <button type="button" className="btn-secondary btn-sm" onClick={() => onStress(result)}>Xem chi tiết <ArrowDownRight size={14} /></button>
-              <button type="button" className="btn-sm" onClick={() => onReview(result)}>Đưa vào RM Review</button>
+              {applied ? <span className="muted small">Đang xem kịch bản +{result.scenario.delay_days} ngày</span>
+                : <button type="button" className="btn-sm" onClick={() => onStress(result)}>
+                  Áp dụng kịch bản +{result.scenario.delay_days} ngày <ArrowDownRight size={14} />
+                </button>}
             </div>}
             {result && <details className="details copilot-response-details"><summary>Diễn giải đầy đủ</summary><p className="copilot-reply-text">{reply.reply}</p></details>}
             {Boolean(reply.tool_runs?.length) && <details className="details copilot-response-details">
@@ -143,7 +167,7 @@ export default function Copilot({ smeId, onClose, onStress, onManual, onReview }
         </div>
       </div>
       <form className="copilot-composer" onSubmit={submit}>
-        <textarea rows={2} aria-label="Câu hỏi cho AI Copilot" placeholder="Nhập câu hỏi về hồ sơ…" maxLength={1000}
+        <textarea rows={2} aria-label="Câu hỏi cho trợ lý" placeholder="Nhập câu hỏi về hồ sơ…" maxLength={1000}
           value={input} disabled={busy} onChange={(event) => setInput(event.target.value)} />
         <div><span><ShieldCheck size={13} /> RM xác minh trước khi tư vấn</span>
           <button type="submit" aria-label="Gửi câu hỏi" className="icon-button" disabled={busy || !input.trim()}><Send size={17} /></button>

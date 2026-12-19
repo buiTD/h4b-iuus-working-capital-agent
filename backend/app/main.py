@@ -17,6 +17,7 @@ from app.db import get_dataset_health, get_readonly_connection
 from app.diagnosis.models import DiagnosisReport, OptimizeRequest, OptimizeResponse
 from app.diagnosis.non_credit import NonCreditOptimizer
 from app.diagnosis.root_cause import DiagnosisEngine
+from app.llm.client import LLMClient
 from app.llm.models import (
     AdvisoryChatRequest,
     AdvisoryChatResponse,
@@ -714,6 +715,11 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
             ) from exc
+
+    @application.get("/api/v1/advisory/status", tags=["advisory"])
+    def get_advisory_status() -> dict[str, bool]:
+        """Report whether the runtime has a provider configured without calling it."""
+        return {"llm_configured": LLMClient().is_configured}
 
     @application.post(
         "/api/v1/advisory/{sme_id}/chat",

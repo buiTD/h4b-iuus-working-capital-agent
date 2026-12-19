@@ -111,6 +111,8 @@ def test_advisory_chat_fallback_stress_test(client: TestClient, synthetic_db_pat
     body = r.json()
     assert body["action"] == "stress_test"
     assert body["llm_used"] is False
+    assert body["fallback_reason"] == "not_configured"
+    assert client.get("/api/v1/advisory/status").json() == {"llm_configured": False}
     assert body["stress_result"]["scenario"]["invoice_id"] == "AR-T-1"
     assert NON_APPROVAL_DISCLAIMER in body["reply"]
 
@@ -143,6 +145,7 @@ def test_advisory_service_uses_llm_parse_result(synthetic_db_path: Path) -> None
     service = AdvisoryService(synthetic_db_path, llm_client=FakeLLM())
     result = service.chat("SME_TRADING", "Stress hóa đơn đầu tiên chậm một tuần")
     assert result.llm_used is True
+    assert result.fallback_reason is None
     assert result.action == "stress_test"
     assert result.stress_result is not None
     assert result.stress_result.scenario.delay_days == 7
@@ -210,6 +213,7 @@ def test_model_cannot_supply_missing_user_scenario_parameters(synthetic_db_path:
     assert answer.action == "clarify"
     assert answer.clarification and answer.clarification.delay_days == 14
     assert answer.stress_result is None
+    assert answer.fallback_reason == "scenario_mismatch"
 
 
 def test_advisory_chat_masks_pii_in_prompt_and_persists_trace(
@@ -282,6 +286,7 @@ def test_advisory_chat_timeout_records_trace_and_manual_fallback(
     assert res.timed_out is True
     assert res.trace_mode == "timeout_fallback"
     assert res.trace_status == "timeout"
+    assert res.fallback_reason == "timeout"
     assert res.manual_fallback is not None
     assert res.manual_fallback.suggested_invoice_id == "AR-T-1"
     assert res.stress_result is not None
@@ -316,6 +321,7 @@ def test_advisory_chat_invalid_json_and_foreign_id_traces(
     ok = svc.chat("SME_TRADING", "Nếu nguồn trả nợ chính chậm 10 ngày?")
     assert ok.trace_mode == "error_fallback"
     assert ok.trace_status == "invalid_output"
+    assert ok.fallback_reason == "invalid_output"
     assert ok.manual_fallback is not None
     assert ok.stress_result is not None
 

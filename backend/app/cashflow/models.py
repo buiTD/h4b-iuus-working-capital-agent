@@ -126,6 +126,7 @@ class ProductOptionEvaluation(BaseModel):
     annual_rate: float | None = None
     estimated_cost_vnd: int | None = None
     payoff_date: str | None = None
+    repayment_basis: Literal["cashflow_recovery", "named_receipts"] | None = None
     repayment_sources: list[RepaymentSource] = Field(default_factory=list)
     ready: bool = False
     score: int = 0

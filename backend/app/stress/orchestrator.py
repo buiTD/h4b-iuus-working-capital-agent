@@ -5,12 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.cashflow.engine import CashflowAnalysisEngine
-from app.cashflow.models import CaseCashflowAnalysis, ProductOptionEvaluation
+from app.cashflow.models import CaseCashflowAnalysis, CashflowForecast, ProductOptionEvaluation
 from app.diagnosis.root_cause import DiagnosisEngine
 from app.stress.models import (
     DEFAULT_DELAY_PRESETS,
     AdjustmentSuggestion,
     AffectedRepaymentSource,
+    RepaymentBreakdown,
     RepaymentStatus,
     RetestAttempt,
     StressComparison,
@@ -75,6 +76,11 @@ class StressTestOrchestrator:
                 "horizon_exceeded" if stressed.scenario.horizon_exceeded else "verified"
             ),
             comparison=comparison,
+            baseline_repayment=self._repayment_breakdown(baseline.forecast, baseline.top_option),
+            original_under_stress=self._repayment_breakdown(stressed.forecast, baseline.top_option),
+            recalculated_repayment=self._repayment_breakdown(
+                stressed.forecast, stressed.top_option
+            ),
             affected_repayment_sources=affected_sources,
             non_credit_alternatives=non_credit_alternatives,
             adjustments=adjustments,
@@ -101,6 +107,37 @@ class StressTestOrchestrator:
             invoice_id=selected,
             presets=list(DEFAULT_DELAY_PRESETS),
             results=results,
+        )
+
+    @staticmethod
+    def _repayment_breakdown(
+        forecast: CashflowForecast, option: ProductOptionEvaluation | None
+    ) -> RepaymentBreakdown | None:
+        if option is None:
+            return None
+        draw, payoff, cost = option.draw_date, option.payoff_date, option.estimated_cost_vnd
+        if not draw or not payoff or draw > payoff or cost is None:
+            return None
+        week = next((w for w in forecast.weeks if w.start <= payoff <= w.end), None)
+        if week is None:
+            return None
+        principal = option.amount_vnd
+        return RepaymentBreakdown(
+            draw_date=draw,
+            payoff_date=payoff,
+            week_end=week.end,
+            opening_balance_vnd=week.balance_vnd - week.inflow_vnd + week.outflow_vnd,
+            inflow_vnd=week.inflow_vnd,
+            outflow_vnd=week.outflow_vnd,
+            principal_vnd=principal,
+            cost_vnd=cost,
+            before_payment_vnd=week.balance_vnd + principal,
+            after_payment_vnd=week.balance_vnd - cost,
+            lowest_after_payment_vnd=min(
+                w.balance_vnd - cost for w in forecast.weeks if w.end >= payoff
+            ),
+            safety_buffer_vnd=forecast.safety_buffer_vnd,
+            funding_gap_vnd=max(0, forecast.funding_need_26w_vnd - principal),
         )
 
     @staticmethod
@@ -206,13 +243,18 @@ class StressTestOrchestrator:
         for src in base_sources:
             seen_ids.add(src.record_id)
             if src.record_id == scenario.invoice_id:
-                still_in_window = src.record_id in stressed_by_id
+                listed = src.record_id in stressed_by_id
                 detail = (
-                    f"Nguồn trả nợ chính bị dời {scenario.delay_days} ngày "
-                    f"({scenario.original_date} → {scenario.revised_date})"
+                    f"Khoản thu dời {scenario.delay_days} ngày "
+                    f"({scenario.original_date} → {scenario.revised_date})."
                 )
-                if not still_in_window:
-                    detail += " và bị đẩy ra ngoài cửa sổ trả nợ của phương án nền."
+                if scenario.horizon_exceeded:
+                    detail += " Ngày thu mới nằm ngoài 26 tuần dự báo."
+                elif not listed:
+                    detail += (
+                        " Khoản thu vẫn nằm trong dự báo, hiện không xuất hiện trong danh sách"
+                        " khoản thu dùng để minh họa phương án tính lại."
+                    )
                 items.append(
                     AffectedRepaymentSource(
                         record_id=src.record_id,
@@ -220,7 +262,7 @@ class StressTestOrchestrator:
                         original_date=scenario.original_date,
                         revised_date=scenario.revised_date,
                         amount_vnd=src.amount_vnd,
-                        impact="delayed" if still_in_window else "dropped",
+                        impact="dropped" if scenario.horizon_exceeded else "delayed",
                         detail=detail,
                     )
                 )
@@ -232,7 +274,7 @@ class StressTestOrchestrator:
                         original_date=src.expected_date,
                         amount_vnd=src.amount_vnd,
                         impact="dropped",
-                        detail="Không còn nằm trong nguồn trả nợ của phương án nền sau stress.",
+                        detail="Không còn được liệt kê riêng trong phương án tính lại.",
                     )
                 )
             else:
@@ -244,7 +286,7 @@ class StressTestOrchestrator:
                         revised_date=stressed_by_id[src.record_id].expected_date,
                         amount_vnd=src.amount_vnd,
                         impact="retained",
-                        detail="Giữ nguyên trong cửa sổ thu hồi nợ.",
+                        detail="Vẫn được liệt kê trong phương án tính lại.",
                     )
                 )
 
@@ -262,7 +304,7 @@ class StressTestOrchestrator:
                         original_date=scenario.original_date,
                         revised_date=scenario.revised_date,
                         amount_vnd=cand.amount_vnd,
-                        impact="delayed",
+                        impact="dropped" if scenario.horizon_exceeded else "delayed",
                         detail=(
                             f"Khoản thu ứng viên bị dời {scenario.delay_days} ngày "
                             f"({scenario.original_date} → {scenario.revised_date})."
@@ -280,7 +322,7 @@ class StressTestOrchestrator:
                         revised_date=src.expected_date,
                         amount_vnd=src.amount_vnd,
                         impact="added",
-                        detail="Nguồn thu bổ sung được tính vào cửa sổ trả nợ sau dịch chuyển.",
+                        detail="Khoản thu được liệt kê thêm trong phương án tính lại.",
                     )
                 )
         return items
@@ -404,7 +446,12 @@ class StressTestOrchestrator:
             else 0
         )
         fee = stressed_same.estimated_cost_vnd if stressed_same else None
-        if source_total > 0 and fee is not None:
+        if (
+            stressed_same is not None
+            and stressed_same.repayment_basis == "named_receipts"
+            and source_total > 0
+            and fee is not None
+        ):
             max_safe = int((source_total - fee) // 1_000_000 * 1_000_000)
             if MIN_LOAN_AMOUNT_VND <= max_safe < base_top.amount_vnd:
                 suggestions.append(
@@ -412,7 +459,7 @@ class StressTestOrchestrator:
                         action="giam_so_tien_vay",
                         detail=(
                             f"Giảm số tiền vay từ {base_top.amount_vnd:,} xuống tối đa "
-                            f"{max_safe:,} VND theo giới hạn nguồn trả. "
+                            f"{max_safe:,} VND theo các khoản thu đã xác định. "
                             "Cần xác nhận nguồn bù phần thiếu và chạy lại trước khi tư vấn."
                         ),
                         suggested_amount_vnd=max_safe,
@@ -425,12 +472,15 @@ class StressTestOrchestrator:
             checked = StressTestOrchestrator._retest_options(stressed)
         best = next((attempt for attempt in checked if attempt.feasible), None)
         if best:
+            same_product = best.product_id == base_top.ma_san_pham
             suggestions.append(
                 AdjustmentSuggestion(
-                    action="doi_phuong_an",
+                    action="dieu_chinh_phuong_an" if same_product else "doi_phuong_an",
                     detail=(
-                        f"Xem phương án {best.product_id} đã đạt kiểm tra theo tuần "
-                        "với điều khoản tính lại trong kịch bản này."
+                        "Giữ sản phẩm hiện tại và tính lại số tiền, thời điểm giải ngân "
+                        "và tất toán theo dòng tiền mới. Phương án tính lại đạt kiểm tra theo tuần."
+                        if same_product
+                        else "Sản phẩm thay thế đạt kiểm tra theo tuần với điều khoản tính lại."
                     ),
                     suggested_amount_vnd=best.amount_vnd,
                     suggested_product=best.product_id,

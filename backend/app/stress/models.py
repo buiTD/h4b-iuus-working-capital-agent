@@ -34,6 +34,7 @@ class AdjustmentSuggestion(BaseModel):
         "giu_nguyen",
         "giam_so_tien_vay",
         "rut_ngan_ky_han",
+        "dieu_chinh_phuong_an",
         "doi_phuong_an",
         "yeu_cau_dat_coc",
         "khong_nen_vay",
@@ -89,6 +90,24 @@ class RetestAttempt(BaseModel):
     repayment_source_ids: list[str] = Field(default_factory=list)
 
 
+class RepaymentBreakdown(BaseModel):
+    """End-of-week reconciliation with the loan layered over projected operating cash."""
+
+    draw_date: str
+    payoff_date: str
+    week_end: str
+    opening_balance_vnd: int
+    inflow_vnd: int
+    outflow_vnd: int
+    principal_vnd: int
+    cost_vnd: int
+    before_payment_vnd: int
+    after_payment_vnd: int
+    lowest_after_payment_vnd: int
+    safety_buffer_vnd: int
+    funding_gap_vnd: int
+
+
 class StressTestResponse(BaseModel):
     """Baseline vs stressed analysis with automatic adjustment suggestions."""
 
@@ -106,6 +125,9 @@ class StressTestResponse(BaseModel):
     risk_increased: bool = False
     mapping_status: Literal["verified", "horizon_exceeded"] = "verified"
     comparison: StressComparison | None = None
+    baseline_repayment: RepaymentBreakdown | None = None
+    original_under_stress: RepaymentBreakdown | None = None
+    recalculated_repayment: RepaymentBreakdown | None = None
     affected_repayment_sources: list[AffectedRepaymentSource] = Field(default_factory=list)
     non_credit_alternatives: list[NonCreditLever] = Field(default_factory=list)
     adjustments: list[AdjustmentSuggestion] = Field(default_factory=list)

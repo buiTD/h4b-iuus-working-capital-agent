@@ -43,10 +43,7 @@ export function LabelBadge({ def, code }: { def: LabelDef; code?: string | null 
 
 /** Compact VND amount with the exact figure in a tooltip. */
 export function Money({ value, precision }: { value: number | null | undefined; precision?: number }) {
-  const text = value != null && precision !== undefined && Math.abs(value) >= 1_000_000_000
-    ? (value / 1_000_000_000).toLocaleString("vi-VN", { maximumFractionDigits: precision }) + " tỷ"
-    : fmtVnd(value);
-  return <span title={fmtVndFull(value)}>{text}</span>;
+  return <span title={fmtVndFull(value)}>{fmtVnd(value, precision)}</span>;
 }
 
 interface MetricProps {
@@ -128,7 +125,7 @@ export function describeError(error: unknown): { title: string; detail: string; 
       case "CONSENT_REQUIRED":
         return {
           title: "Khách hàng chưa đồng ý chia sẻ dữ liệu",
-          detail: "Cần ghi nhận consent ở Bước 1 trước khi phân tích hồ sơ này.",
+          detail: "Ghi nhận sự đồng ý của khách hàng ở Bước 1 để tiếp tục.",
           consent: true,
         };
       case "SME_NOT_FOUND":

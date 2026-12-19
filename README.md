@@ -175,9 +175,9 @@ pytest -v
 
 ### Assumptions
 * Ngày chốt đánh giá mặc định là `2026-12-03`; tỷ giá USD/VND minh họa cố định `25.400` theo `data/manifest.json`.
-* Consent trong sandbox lưu in-memory qua `POST /api/v1/consent`.
-* RM review sessions & audit trail lưu trong SQLite ứng dụng riêng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`) — tách biệt hoàn toàn dataset read-only.
-* LLM là tuỳ chọn: để trống `LLM_API_KEY`/`LLM_MODEL` thì hệ thống chạy bằng fallback deterministic (parse từ khóa + narrative từ engine), đảm bảo demo 100% offline (rủi ro R2).
+* Quyền truy cập, phiên RM duyệt, nhật ký thao tác và trace AI lưu trong SQLite ứng dụng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`). Khi các tiến trình dùng cùng tệp, trạng thái tiếp tục được đọc sau khi khởi động lại.
+* Bản demo Vercel dùng `/tmp/h4b_app.sqlite` theo cấu hình mặc định. Mỗi instance có vùng lưu trữ riêng. Việc đổi instance hoặc tạo instance mới có thể yêu cầu ghi nhận lại quyền và tạo lại phiên duyệt.
+* Máy chủ có thể dùng LLM để hiểu câu hỏi. Các số tiền và kết luận được tính từ dữ liệu dự báo. Khi thiếu cấu hình hoặc gặp lỗi, trợ lý chuyển sang phân tích theo quy tắc và hiển thị lý do. Kiểm tra `GET /api/v1/advisory/status` để xem đã cấu hình hay chưa. Một câu trả lời thực tế có `llm_used: true` mới xác nhận AI đã tham gia xử lý lượt đó.
 
 ### Limitations
 * Chấm điểm phương án (`score` 0–100) theo trọng số của `recommendation-logic.md`; thành phần "điểm kỳ hạn" được định nghĩa là mức sử dụng kỳ hạn `min(1, days_used/tenor)` vì tài liệu tham chiếu không quy định công thức con.
@@ -186,6 +186,8 @@ pytest -v
 
 ### Testing 5 Tình huống Demo (đã chạy end-to-end trên dataset thật, kiểm chứng lại theo BRD 16/12/2026)
 * [x] **Tình huống 1 — `SME0009` (thi_truong, nhánh 4b):** nhu cầu 5,306 tỷ; 5/14 phương án qua Appendix A; top `P-MB-WC` **ready** (5,306 tỷ, 124 ngày dùng vốn, chi phí 229,2 triệu, điểm 75); VPBank alternative `P-VPB-REV` (chi phí 262,2 triệu, cao hơn 33,0 triệu, điểm 73) kèm reason_gap; quyết định `conditional_financing`.
+  * Demo hóa đơn `AR-SME0009-0055` chậm 14 ngày, ngày thu chuyển từ 26/12/2026 sang 09/01/2027. Nhu cầu vốn tăng lên **6,035 tỷ đồng**. Khoản vay gốc thiếu **729 triệu đồng** so với nhu cầu có tính dự phòng. Cùng sản phẩm được tính lại ở mức 6,035 tỷ đồng và đạt kiểm tra theo tuần. Tại tuần trả ngày 28/04/2027, số dư dự kiến sau gốc và 260,7 triệu đồng chi phí là khoảng 1,462 tỷ đồng, cao hơn mức dự phòng 345,848 triệu đồng. Các khoản thu được liệt kê đã nằm trong dự báo. RM cần xác minh lịch thu chi và hồ sơ trước khi tư vấn.
+  * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn. So sánh kết quả mới, bấm **Áp dụng kịch bản +21 ngày** rồi chuyển đúng kịch bản sang bước RM duyệt.
 * [x] **Tình huống 2 — `SME1091` (chi_vpbank, nhánh 3):** chỉ xét sản phẩm VPBank; top `P-VPB-FACT` **ready** (4,035 tỷ, 54 ngày, chi phí 97,9 triệu, điểm 81); thiếu đăng ký kinh doanh + tờ khai thuế.
 * [x] **Tình huống 3 — `SME0007` (thi_truong, nhánh 4a):** biên gộp 15,24% < chi phí vận hành/doanh thu 25,14%, EBITDA âm 12/12 tháng → `do_not_borrow_structural` dù 6/14 sản phẩm qua Appendix A và đủ 5 giấy tờ chung — eligibility không đồng nghĩa affordability.
 * [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure` (thu sớm công nợ + vốn chủ rồi retest); `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).

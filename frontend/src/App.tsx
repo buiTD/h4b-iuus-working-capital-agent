@@ -18,7 +18,7 @@ import { SCOPE } from "./labels";
 import { DEMO_PROFILES, RM_ACCOUNT, WorkspaceTab } from "./workspace";
 
 const TABS = [
-  { id: "dashboard", label: "Hồ sơ & Consent", icon: Building2 },
+  { id: "dashboard", label: "Hồ sơ & quyền truy cập", icon: Building2 },
   { id: "diagnosis", label: "Phân tích & Tối ưu", icon: FileSearch },
   { id: "forecast", label: "Dự báo dòng tiền", icon: ChartNoAxesCombined },
   { id: "options", label: "So sánh phương án", icon: Columns3 },
@@ -44,6 +44,7 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [copilotResult, setCopilotResult] = useState<StressResult | null>(null);
+  const [viewedScenario, setViewedScenario] = useState<StressResult | null>(null);
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
   const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(null);
   const smeRef = useRef(smeId);
@@ -115,6 +116,7 @@ export default function App() {
       setSessionId(null);
       setAnalysis(null);
       setCopilotResult(null);
+      setViewedScenario(null);
       setManualDraft(null);
       setReviewScenario(null);
       setCompleted(new Set());
@@ -165,6 +167,7 @@ export default function App() {
       setSessionId(null);
       setAnalysis(null);
       setCopilotResult(null);
+      setViewedScenario(null);
       setManualDraft(null);
       setReviewScenario(null);
       setReviewDirty(false);
@@ -209,11 +212,11 @@ export default function App() {
                   goTo(id);
                   if (window.matchMedia("(max-width: 900px)").matches) setCollapsed(true);
                 }} aria-label={label} aria-current={tab === id ? "step" : undefined}
-                title={locked ? label + " · Cần ghi nhận consent" : label}>
+                title={locked ? label + " · Cần xác nhận quyền truy cập" : label}>
                 <Icon size={19} aria-hidden="true" />
                 <span className="sidebar-copy">{label}</span>
                 {completed.has(id) ? <Check className="nav-state" size={15} aria-label="Hoàn thành" />
-                  : locked ? <LockKeyhole className="nav-state" size={13} aria-label="Cần ghi nhận consent" /> : null}
+                  : locked ? <LockKeyhole className="nav-state" size={13} aria-label="Cần xác nhận quyền truy cập" /> : null}
               </button>
             );
           })}
@@ -233,7 +236,7 @@ export default function App() {
           {profile && <span className="top-meta top-profile-name">{profile.name}</span>}
           <span className="top-context-id">{smeId}</span>
           <span className="top-meta"><span className="scope-token">{scope ?? "Chưa xác minh"}</span></span>
-          <span className={consented ? "top-consent recorded" : "top-consent"}><span />{consented ? "Đã có consent" : "Chưa có consent"}</span>
+          <span className={consented ? "top-consent recorded" : "top-consent"}><span />{consented ? "Đã cấp quyền" : "Chưa cấp quyền"}</span>
           {sessionId && <span className="top-meta revision-chip" title={sessionId}>Có phiên review</span>}
           {tab === "stress" && <button type="button" className="copilot-toggle" aria-expanded={showCopilot} aria-controls="workspace-copilot" onClick={() => setCopilotOpen(!copilotOpen)}>
             <Sparkles size={16} /><span>Trợ lý Stress-test</span>
@@ -260,8 +263,8 @@ export default function App() {
             <Options smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onResult={(data) => { if (smeRef.current === smeId) { setAnalysis(data); complete("options"); } }} />
           </div>}
           {visited.has("stress") && <div hidden={tab !== "stress"}>
-            <StressTest smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)}
-              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview} onComplete={() => complete("stress")} />
+            <StressTest smeId={smeId} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}
+              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview} onScenarioViewed={setViewedScenario} onComplete={() => complete("stress")} />
           </div>}
           {visited.has("review") && <div hidden={tab !== "review"}>
             <Review smeId={smeId} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
@@ -275,11 +278,10 @@ export default function App() {
         <footer className="workspace-disclaimer"><ShieldCheck size={15} /> {DISCLAIMER}</footer>
       </main>
 
-      {visited.has("stress") && <div id="workspace-copilot" className="workspace-copilot" hidden={!showCopilot}>
-        <Copilot key={smeId} smeId={smeId} onClose={() => setCopilotOpen(false)}
+      {visited.has("stress") && consented && <div id="workspace-copilot" className="workspace-copilot" hidden={!showCopilot}>
+        <Copilot key={smeId} smeId={smeId} viewedScenario={viewedScenario} onClose={() => setCopilotOpen(false)}
           onStress={(result) => { setCopilotResult(result); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }}
-          onManual={(draft) => { setManualDraft(draft); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }}
-          onReview={sendToReview} />
+          onManual={(draft) => { setManualDraft(draft); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }} />
       </div>}
 
       {pendingProfile && <Drawer title="Đổi hồ sơ đang xử lý" onClose={() => setPendingProfile(null)}>
@@ -293,7 +295,7 @@ export default function App() {
         <div className="drawer-context"><Building2 size={20} /><div><strong>{profile?.name ?? smeId}</strong><p>{smeId} {scope && " · " + scope}</p></div></div>
         <dl className="drawer-facts">
           <div><dt>Phạm vi tư vấn</dt><dd>{scope ?? "Đối chiếu khi phân tích hồ sơ"}</dd></div>
-          <div><dt>Trạng thái ủy quyền</dt><dd>{consented ? "Đã ghi nhận trong phiên" : "Chưa ghi nhận trong phiên"}</dd></div>
+          <div><dt>Trạng thái ủy quyền</dt><dd>{consented ? "Đã ghi nhận" : "Chưa ghi nhận"}</dd></div>
           <div><dt>Mục đích</dt><dd>Phân tích dòng tiền, đối chiếu điều kiện vay và kiểm tra nguồn trả nợ.</dd></div>
         </dl>
         <h3>Nguồn dữ liệu được phép</h3>
@@ -301,7 +303,7 @@ export default function App() {
         <p className="muted">Trong môi trường mô phỏng, RM ghi nhận xác nhận đã có sự đồng ý của khách hàng.</p>
         {grantError !== null && <ErrorNotice error={grantError} />}
         <div className="drawer-actions"><button type="button" onClick={() => void grantConsent()} disabled={granting}>
-          {granting ? <Spinner label="Đang ghi nhận..." /> : consented ? "Mở dự báo" : "Xác nhận consent và bắt đầu"} <ArrowRight size={17} />
+          {granting ? <Spinner label="Đang ghi nhận..." /> : consented ? "Mở dự báo" : "Xác nhận quyền và bắt đầu"} <ArrowRight size={17} />
         </button></div>
       </Drawer>}
     </div>

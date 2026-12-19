@@ -8,6 +8,7 @@ import {
   fmtVndFull,
   Analysis,
   CashflowForecast,
+  RepaymentBreakdown,
   ScenarioTrace,
   StressPresetResult,
   StressResult,
@@ -26,11 +27,13 @@ import {
 
 interface Props {
   smeId: string;
+  active: boolean;
   consented: boolean;
   onGoConsent: () => void;
   copilotResult: StressResult | null;
   manualDraft: { invoiceId: string | null; days: number } | null;
   onReview: (result: StressResult) => void;
+  onScenarioViewed: (result: StressResult | null) => void;
   onComplete: () => void;
 }
 
@@ -50,7 +53,38 @@ function Verdict({ result }: { result: StressResult }) {
   return <LabelBadge def={repaymentVerdict(result)} />;
 }
 
-export default function StressTest({ smeId, consented, onGoConsent, copilotResult, manualDraft, onReview, onComplete }: Props) {
+function RepaymentTable({ result }: { result: StressResult }) {
+  const plans = [result.baseline_repayment, result.original_under_stress, result.recalculated_repayment];
+  if (result.mapping_status === "horizon_exceeded" || !plans.some(Boolean)) return null;
+  const rows: [string, (plan: RepaymentBreakdown) => React.ReactNode][] = [
+    ["Ngày giải ngân dự kiến", (plan) => fmtDate(plan.draw_date)],
+    ["Ngày trả dự kiến", (plan) => fmtDate(plan.payoff_date)],
+    ["Tuần tính đến ngày", (plan) => fmtDate(plan.week_end)],
+    ["Số dư đầu tuần (chưa tính khoản vay)", (plan) => <Money value={plan.opening_balance_vnd} precision={3} />],
+    ["Tổng thu dự kiến trong tuần", (plan) => <Money value={plan.inflow_vnd} precision={3} />],
+    ["Tổng chi dự kiến trong tuần", (plan) => <Money value={plan.outflow_vnd} precision={3} />],
+    ["Gốc vay", (plan) => <Money value={plan.principal_vnd} precision={3} />],
+    ["Chi phí vay ước tính", (plan) => <Money value={plan.cost_vnd} precision={3} />],
+    ["Số dư tính cả giải ngân, trước khi trả", (plan) => <Money value={plan.before_payment_vnd} precision={3} />],
+    ["Số dư cuối tuần sau trả gốc và chi phí", (plan) => <Money value={plan.after_payment_vnd} precision={3} />],
+    ["Số dư thấp nhất từ tuần trả đến hết dự báo", (plan) => <Money value={plan.lowest_after_payment_vnd} precision={3} />],
+    ["Mức dự phòng mục tiêu", (plan) => <Money value={plan.safety_buffer_vnd} precision={3} />],
+    ["Nhu cầu vốn chưa được khoản vay bù", (plan) => <Money value={plan.funding_gap_vnd} precision={3} />],
+  ];
+  return <details className="details">
+    <summary>Đối chiếu tiền trả nợ theo tuần</summary>
+    <p className="muted small">Bảng sử dụng tổng thu và tổng chi theo tuần của dự báo. Các khoản thu liệt kê bên dưới đã nằm trong dòng tiền. Cần xác minh thứ tự thu chi trong ngày trước khi tư vấn.</p>
+    <div className="table-wrap"><table className="table">
+      <thead><tr><th>Chỉ tiêu</th><th className="num">Thông thường</th><th className="num">Giữ khoản vay cũ khi chậm thu</th><th className="num">Tính lại khi chậm thu</th></tr></thead>
+      <tbody>{rows.map(([label, format]) => <tr key={label}>
+        <th scope="row">{label}</th>
+        {plans.map((plan, index) => <td className="num" key={index}>{plan ? format(plan) : "—"}</td>)}
+      </tr>)}</tbody>
+    </table></div>
+  </details>;
+}
+
+export default function StressTest({ smeId, active, consented, onGoConsent, copilotResult, manualDraft, onReview, onScenarioViewed, onComplete }: Props) {
   const [candidates, setCandidates] = useState<string[]>([]);
   const [suggested, setSuggested] = useState<SuggestedScenario[]>([]);
   const [traces, setTraces] = useState<ScenarioTrace[]>([]);
@@ -66,16 +100,14 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
 
   const refreshContext = async (targetSme: string, ticket: number) => {
     try {
-      const [suggestions, recentTraces] = await Promise.all([
+      const [suggestions, recentTraces] = await Promise.allSettled([
         api.suggestedScenarios(targetSme),
         api.advisoryTraces(targetSme, 8),
       ]);
       if (!guard.isCurrent(ticket)) return;
-      setSuggested(suggestions);
-      setTraces(recentTraces);
-      if (suggestions.length > 0) {
-        setCandidates((current) => Array.from(new Set([...current, ...suggestions.map((s) => s.invoice_id)])));
-        setInvoiceId((current) => current || suggestions[0].invoice_id);
+      if (recentTraces.status === "fulfilled") setTraces(recentTraces.value);
+      if (suggestions.status === "fulfilled") {
+        setSuggested(suggestions.value);
       }
     } catch {
       // Silent auto-load: errors surface when the RM runs an action explicitly.
@@ -83,7 +115,6 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
   };
 
   useEffect(() => {
-    const ticket = guard.next();
     setCandidates([]);
     setSuggested([]);
     setTraces([]);
@@ -93,9 +124,16 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
     setPresets(null);
     setError(null);
     setLoading("");
-    if (consented) void refreshContext(smeId, ticket);
     return () => guard.cancel();
   }, [smeId, consented]);
+
+  useEffect(() => {
+    if (active && consented && candidates.length === 0 && error === null && !busy) {
+      void loadCandidates();
+    }
+  }, [active, smeId, consented]);
+
+  useEffect(() => { onScenarioViewed(consented ? result : null); }, [result, consented, onScenarioViewed]);
 
   useEffect(() => {
     if (!consented) return;
@@ -109,7 +147,11 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
   }, [smeId, consented]);
 
   useEffect(() => {
-    if (!copilotResult) return;
+    if (!copilotResult || !consented) return;
+    if (loading === "manual" || loading === "presets") {
+      guard.cancel();
+      setLoading("");
+    }
     const scenario = copilotResult.scenario;
     setCandidates((current) => Array.from(new Set([...current, scenario.invoice_id])));
     setInvoiceId(scenario.invoice_id);
@@ -142,8 +184,8 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
       if (!guard.isCurrent(ticket)) return;
       const ids = analysis.stress_candidates.map((c) => c.record_id);
       setCandidates(ids);
-      if (ids.length && !ids.includes(invoiceId)) setInvoiceId(ids[0]);
-      await refreshContext(smeId, ticket);
+      setInvoiceId((current) => ids.includes(current) ? current : ids[0] ?? "");
+      void refreshContext(smeId, ticket);
     } catch (e) {
       if (guard.isCurrent(ticket)) setError(e);
     } finally {
@@ -205,12 +247,12 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
       <div className="card">
         <div className="card-head">
           <h3>Kịch bản nguồn thu</h3>
-          <button type="button" className="btn-secondary btn-sm" onClick={() => void loadCandidates()} disabled={busy}>
-            {loading === "candidates" ? <Spinner label="Đang tải..." /> : "Tải danh sách khoản thu"}
+          <button type="button" className="btn-secondary btn-sm" onClick={() => void loadCandidates()} disabled={busy || !consented}>
+            {loading === "candidates" ? <Spinner label="Đang tải các khoản thu…" /> : "Tải lại khoản thu"}
           </button>
         </div>
         {candidates.length === 0 ? (
-          <p className="muted">Nhấn “Tải danh sách khoản thu” để chọn hóa đơn cần stress-test.</p>
+          <p className="muted">{consented ? "Chưa có khoản thu để chọn." : "Ghi nhận sự đồng ý của khách hàng để xem khoản thu."}</p>
         ) : (
           <div className="form-grid">
             <label className="field">
@@ -274,7 +316,7 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
               <thead>
                 <tr>
                   <th>Kịch bản</th>
-                  <th>Khuyến nghị sau stress</th>
+                  <th>Khuyến nghị khi chậm thu</th>
                   <th className="num">Số dư thấp nhất</th>
                   <th>Nguồn trả nợ</th>
                 </tr>
@@ -304,16 +346,11 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
 
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
 
-      {baseline && <div className="card forecast-chart-card">
-        <div className="card-head"><h3>{result ? "Dòng tiền trước và sau mô phỏng" : "Dòng tiền cơ sở"}</h3></div>
-        <CashflowChart baseline={baseline} simulated={result?.stressed_analysis.forecast} />
-      </div>}
-
       {result && (
         <div className="card card-primary">
           <div className="card-head">
             <div>
-              <span className="eyebrow">Kết quả stress-test</span>
+              <span className="eyebrow">Kịch bản đang xem</span>
               <h3>
                 {result.scenario.invoice_id} chậm {result.scenario.delay_days} ngày
               </h3>
@@ -322,7 +359,7 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
               </span>
             </div>
             <div className="stress-review-action"><Verdict result={result} />
-              <button type="button" className="btn-secondary btn-sm" onClick={() => onReview(result)}>Đưa vào RM Review <ArrowRight size={15} /></button>
+              <button type="button" className="btn-secondary btn-sm" onClick={() => onReview(result)}>Chuyển duyệt kịch bản +{result.scenario.delay_days} ngày <ArrowRight size={15} /></button>
             </div>
           </div>
           {comp && <div className="forecast-funding">
@@ -330,6 +367,13 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
             <div><span>Nhu cầu khi chậm thu</span><strong><Money value={comp.stressed_funding_need_26w_vnd} precision={3} /></strong></div>
             <div><span>Chênh lệch</span><strong><Delta value={comp.funding_need_26w_delta_vnd} higherIsBetter={false} /></strong></div>
           </div>}
+          {result.repayment_broken && Boolean(result.original_under_stress?.funding_gap_vnd) && (
+            <p>Giữ khoản vay <strong><Money value={result.original_under_stress?.principal_vnd} precision={3} /></strong> sẽ còn thiếu <strong><Money value={result.original_under_stress?.funding_gap_vnd} precision={3} /></strong>.</p>
+          )}
+          {result.adjustments.find((item) => item.action === "dieu_chinh_phuong_an" || item.action === "doi_phuong_an") && (
+            <p>Phương án tính lại đạt kiểm tra theo tuần. Cần xác minh lịch thu chi và hồ sơ trước khi tư vấn.</p>
+          )}
+          <RepaymentTable result={result} />
           {result.mapping_status === "horizon_exceeded" && (
             <Notice tone="warn" title="Khoản thu bị đẩy ra ngoài tuần 26">
               Kịch bản chưa xác minh được; hệ thống không giả định tiền về sau kỳ dự báo.
@@ -389,7 +433,7 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
                     </td>
                   </tr>
                   <tr>
-                    <td>Tổng nguồn trả nợ</td>
+                    <td>Khoản thu được liệt kê trong dự báo</td>
                     <td className="num">
                       <Money value={comp.baseline_repayment_total_vnd} />
                     </td>
@@ -412,7 +456,7 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
 
           {result.affected_repayment_sources.length > 0 && (
             <>
-              <h4>Nguồn trả nợ bị ảnh hưởng</h4>
+              <h4>Các khoản thu và thay đổi khi mô phỏng</h4>
               <ul className="item-list">
                 {result.affected_repayment_sources.map((src) => (
                   <li key={`${src.record_id}-${src.impact}`}>
@@ -439,7 +483,9 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
                     ? { label: "Đạt theo tuần", tone: "ok" }
                     : { label: "Chưa đạt", tone: "warn" }} />
                   <div>
-                    <strong>{attempt.product_id}</strong>
+                    <strong title={attempt.product_id}>
+                      {result.stressed_analysis.ranked_options.find((item) => item.ma_san_pham === attempt.product_id)?.ten_san_pham ?? attempt.product_id}
+                    </strong>
                     <div className="muted small">{attempt.reason}</div>
                     {attempt.repayment_source_ids.length > 0 && <div className="muted small">
                       Nguồn trả {attempt.repayment_source_ids.join(", ")}
@@ -464,7 +510,7 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
                     </div>
                     {a.suggested_amount_vnd !== null && (
                       <span className="item-amount">
-                        <Money value={a.suggested_amount_vnd} />
+                      <Money value={a.suggested_amount_vnd} precision={3} />
                       </span>
                     )}
                   </li>
@@ -494,6 +540,11 @@ export default function StressTest({ smeId, consented, onGoConsent, copilotResul
           )}
         </div>
       )}
+
+      {baseline && consented && <div className="card forecast-chart-card">
+        <div className="card-head"><h3>{result ? "Dòng tiền trước và sau mô phỏng" : "Dòng tiền cơ sở"}</h3></div>
+        <CashflowChart baseline={baseline} simulated={result?.stressed_analysis.forecast} />
+      </div>}
 
       {traces.length > 0 && (
         <details className="details card">

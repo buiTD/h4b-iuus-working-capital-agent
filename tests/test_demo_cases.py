@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.cashflow.engine import CashflowAnalysisEngine
+from app.stress.orchestrator import StressTestOrchestrator
 
 DATA_ROOT = Path(__file__).resolve().parents[2] / "ai-working-capital-financing"
 DEFAULT_REAL_DB = DATA_ROOT / "data" / "working_capital.sqlite"
@@ -54,6 +55,22 @@ def test_sme0009_extended_profitable_ready_mb_wc(engine: CashflowAnalysisEngine)
     cost_delta = (alt.estimated_cost_vnd or 0) - (top.estimated_cost_vnd or 0)
     assert abs(cost_delta - 33_000_000) < 500_000
     assert "Tờ khai thuế 12 tháng gần nhất" in result.missing_credit_docs
+
+
+def test_sme0009_late_receipt_requires_resizing_the_same_product() -> None:
+    assert REAL_DB_PATH is not None
+    result = StressTestOrchestrator(REAL_DB_PATH).run("SME0009", "AR-SME0009-0055", 14)
+    original, recalculated = result.original_under_stress, result.recalculated_repayment
+    assert result.repayment_status == "broken"
+    assert original is not None and original.funding_gap_vnd == 729_000_000
+    assert recalculated is not None and recalculated.principal_vnd == 6_035_000_000
+    assert recalculated.after_payment_vnd == 1_462_120_455
+    assert recalculated.lowest_after_payment_vnd >= recalculated.safety_buffer_vnd
+    assert result.stressed_top is not None and result.stressed_top.ready
+    assert {item.action for item in result.adjustments} == {
+        "dieu_chinh_phuong_an",
+        "yeu_cau_dat_coc",
+    }
 
 
 def test_sme1091_short_gap_vpbank_fact_ready(engine: CashflowAnalysisEngine) -> None:
