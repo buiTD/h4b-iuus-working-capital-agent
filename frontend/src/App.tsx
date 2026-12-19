@@ -194,8 +194,8 @@ export default function App() {
         <button type="button" className="workspace-brand" aria-label={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"}
           title={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"} aria-expanded={!collapsed}
           aria-controls="workspace-navigation" onClick={() => setCollapsed((current) => !current)}>
-          <span className="workspace-logo"><img src="/vpbank-logo.jpg" alt="VPBank" /></span>
-          <span className="sidebar-copy"><strong>VPBank</strong><span>IuuS · Trợ lý vốn lưu động</span></span>
+          <span className="workspace-logo"><img src="/iuus-logo.png" alt="IuuS" /></span>
+          <span className="sidebar-copy"><strong>IuuS</strong><span>VPBank · Trợ lý vốn lưu động</span></span>
           {!collapsed && (
             <span className="workspace-brand-indicator" aria-hidden="true">
               <PanelLeftClose size={16} />
