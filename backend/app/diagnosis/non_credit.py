@@ -92,7 +92,12 @@ class NonCreditOptimizer:
             elif lever.lever == "dan_no_ncc":
                 ids = self._claim_ids(lever.bill_ids, used_bills, "khoản phải trả")
                 applied += self._apply_ap_extension(
-                    weekly, baseline.weeks, ap, ids, lever.extra_days, original_outflows,
+                    weekly,
+                    baseline.weeks,
+                    ap,
+                    ids,
+                    lever.extra_days,
+                    original_outflows,
                     payables_after_horizon,
                 )
             elif lever.lever == "von_chu":
