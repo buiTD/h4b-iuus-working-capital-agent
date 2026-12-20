@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Literal
 
-from app.llm.models import ScenarioTraceOut
+from app.llm.models import ModelUsage, ScenarioTraceOut
 from app.security.pii import redact_text_for_log
 
 SCHEMA_SQL = """
@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS ai_scenario_traces (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_traces_sme_seq
     ON ai_scenario_traces (sme_id, seq DESC);
+CREATE TABLE IF NOT EXISTS ai_model_usage (
+    trace_id TEXT PRIMARY KEY REFERENCES ai_scenario_traces(trace_id),
+    payload TEXT NOT NULL
+);
 """
 
 
@@ -69,6 +73,7 @@ class ScenarioTraceStore:
         repayment_broken: bool | None = None,
         risk_increased: bool | None = None,
         error_detail: str | None = None,
+        model_usage: ModelUsage | None = None,
     ) -> ScenarioTraceOut:
         """Persist one trace row strictly scoped to sme_id with PII redacted."""
         normalized_sme = sme_id.strip()
@@ -105,6 +110,11 @@ class ScenarioTraceStore:
                     created_at,
                 ),
             )
+            if model_usage is not None:
+                self._conn.execute(
+                    "INSERT INTO ai_model_usage(trace_id, payload) VALUES (?, ?)",
+                    (trace_id, model_usage.model_dump_json()),
+                )
         return ScenarioTraceOut(
             trace_id=trace_id,
             sme_id=normalized_sme,
@@ -120,6 +130,7 @@ class ScenarioTraceStore:
             error_detail=safe_error,
             latency_ms=max(0, int(latency_ms)),
             created_at=created_at,
+            model_usage=model_usage,
         )
 
     def list_for_sme(self, sme_id: str, limit: int = 20) -> list[ScenarioTraceOut]:
@@ -129,10 +140,12 @@ class ScenarioTraceStore:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT trace_id, sme_id, question_masked, mode, status, model_name,
-                       action, parsed_invoice_id, parsed_delay_days, repayment_broken,
-                       risk_increased, error_detail, latency_ms, created_at
+                SELECT ai_scenario_traces.trace_id, sme_id, question_masked, mode, status,
+                       model_name, action, parsed_invoice_id, parsed_delay_days, repayment_broken,
+                       risk_increased, error_detail, latency_ms, created_at,
+                       ai_model_usage.payload AS model_usage
                 FROM ai_scenario_traces
+                LEFT JOIN ai_model_usage USING (trace_id)
                 WHERE sme_id = ?
                 ORDER BY seq DESC
                 LIMIT ?
@@ -159,6 +172,10 @@ class ScenarioTraceStore:
                 error_detail=redact_text_for_log(row["error_detail"]) or None,
                 latency_ms=int(row["latency_ms"]),
                 created_at=row["created_at"],
+                model_usage=(
+                    ModelUsage.model_validate_json(row["model_usage"])
+                    if row["model_usage"] else None
+                ),
             )
             for row in rows
         ]

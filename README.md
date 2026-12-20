@@ -157,7 +157,13 @@ E2E_BASE_URL=https://<deploy>.vercel.app npm run test:e2e   # chạy trên bản
 npm run test:e2e:report                # xem báo cáo HTML, trace khi lỗi
 ```
 
-Bộ test (`frontend/e2e/`) gồm 16 kịch bản: consent (khóa bước, cấp quyền đi qua 6 bước nhiều vòng, tải lại trang, thu hồi, mất quyền giữa chừng và xác nhận lại), 5 tình huống demo theo BRD, stress-test + chat nhiều lượt với trợ lý ở 1440/1280/1024px, và RM review → xuất bản → sửa phải duyệt lại. Test tự fail nếu có response 5xx hoặc `403 CONSENT_REQUIRED` sau khi đã cấp quyền. CI chạy job `e2e-playwright`.
+Để đo tải API nội bộ, chạy backend local với dataset BTC và dùng
+`python scripts/load_test.py --concurrency 1 5 10 --rounds 20`.
+Script dùng `SME0009`, đo p50/p95 và tỷ lệ lỗi qua consent, chẩn đoán, tối ưu,
+dự báo, đánh giá và stress-test thủ công. Bài đo không gọi LLM. Có thể trỏ đến
+proxy loopback cổng 8000 khi hai backend độc lập đang chạy.
+
+Bộ test (`frontend/e2e/`) kiểm tra consent, tối ưu phi tín dụng rồi chuyển bước, 5 tình huống demo theo BRD, stress-test với trợ lý ở 1440/1280/1024px và luồng duyệt lại sau khi sửa. Khi tải lại trang, hệ thống kiểm tra lại quyền trước khi khôi phục hồ sơ và màn hình. Bộ test chặn 5xx và các phản hồi 403 ngoài dự kiến. CI chạy job `e2e-playwright`.
 
 ---
 

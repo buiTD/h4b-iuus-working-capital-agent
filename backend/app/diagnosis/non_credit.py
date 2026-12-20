@@ -7,17 +7,39 @@ from pathlib import Path
 from typing import Any
 
 from app.cashflow.engine import CashflowAnalysisEngine
+from app.cashflow.models import WeeklyBalance
 from app.db import get_readonly_connection, parse_int
 from app.diagnosis.models import DeferredPayable, OptimizeRequest, OptimizeResponse
 from app.mocks.models import Provenance
 
 
-def _week_index_for_date(weekly: list[dict[str, Any]], day: str) -> int | None:
+def _week_index_for_date(weeks: list[WeeklyBalance], day: str) -> int | None:
     """Return the index of the forecast week containing `day` (YYYY-MM-DD)."""
-    for idx, row in enumerate(weekly):
-        if str(row["ngay_bat_dau"]) <= day <= str(row["ngay_ket_thuc"]):
+    for idx, week in enumerate(weeks):
+        if week.start <= day <= week.end:
             return idx
     return None
+
+
+def select_mappable_payments(
+    weeks: list[WeeklyBalance], records: list[dict[str, Any]], *, receivable: bool
+) -> list[dict[str, Any]]:
+    """Suggest only cash movements that can be removed from the baseline once."""
+    remaining = [week.inflow_vnd if receivable else week.outflow_vnd for week in weeks]
+    date_key = "ngay_thu_du_kien" if receivable else "han_thanh_toan"
+    selected = []
+    for row in sorted(records, key=lambda item: -parse_int(item["con_lai_vnd"])):
+        amount = parse_int(row["con_lai_vnd"])
+        if amount <= 0 or (not receivable and row["trang_thai"] != "chua_den_han"):
+            continue
+        index = _week_index_for_date(weeks, str(row[date_key]))
+        if index is None or (receivable and index == 0) or remaining[index] < amount:
+            continue
+        remaining[index] -= amount
+        selected.append(row)
+        if len(selected) == 5:
+            break
+    return selected
 
 
 class NonCreditOptimizer:
@@ -65,12 +87,13 @@ class NonCreditOptimizer:
             if lever.lever == "thu_som_cong_no":
                 ids = self._claim_ids(lever.invoice_ids, used_invoices, "hóa đơn")
                 applied += self._apply_early_collection(
-                    weekly, ar, ids, lever.discount_pct, original_inflows
+                    weekly, baseline.weeks, ar, ids, lever.discount_pct, original_inflows
                 )
             elif lever.lever == "dan_no_ncc":
                 ids = self._claim_ids(lever.bill_ids, used_bills, "khoản phải trả")
                 applied += self._apply_ap_extension(
-                    weekly, ap, ids, lever.extra_days, original_outflows, payables_after_horizon
+                    weekly, baseline.weeks, ap, ids, lever.extra_days, original_outflows,
+                    payables_after_horizon,
                 )
             elif lever.lever == "von_chu":
                 if lever.amount_vnd <= 0:
@@ -116,6 +139,7 @@ class NonCreditOptimizer:
     @staticmethod
     def _apply_early_collection(
         weekly: list[dict[str, Any]],
+        weeks: list[WeeklyBalance],
         ar: dict[str, dict[str, Any]],
         invoice_ids: list[str],
         discount_pct: float,
@@ -133,7 +157,7 @@ class NonCreditOptimizer:
             if remaining <= 0:
                 raise ValueError(f"Hóa đơn {invoice_id} không còn dư thu")
             collected = int(remaining * (1 - discount_pct))
-            src_idx = _week_index_for_date(weekly, str(row["ngay_thu_du_kien"]))
+            src_idx = _week_index_for_date(weeks, str(row["ngay_thu_du_kien"]))
             if src_idx is None or original_inflows[src_idx] < remaining:
                 raise ValueError(f"Không đối chiếu được hóa đơn {invoice_id} với dòng thu gốc")
             original_inflows[src_idx] -= remaining
@@ -149,6 +173,7 @@ class NonCreditOptimizer:
     @staticmethod
     def _apply_ap_extension(
         weekly: list[dict[str, Any]],
+        weeks: list[WeeklyBalance],
         ap: dict[str, dict[str, Any]],
         bill_ids: list[str],
         extra_days: int,
@@ -171,7 +196,7 @@ class NonCreditOptimizer:
                     f"Khoản phải trả {bill_id} đã quá hạn, cần xử lý trước khi giãn nợ"
                 )
             due = str(row["han_thanh_toan"])
-            src_idx = _week_index_for_date(weekly, due)
+            src_idx = _week_index_for_date(weeks, due)
             if src_idx is None or original_outflows[src_idx] < remaining:
                 raise ValueError(f"Không đối chiếu được khoản phải trả {bill_id} với dòng chi gốc")
             original_outflows[src_idx] -= remaining
@@ -179,7 +204,7 @@ class NonCreditOptimizer:
                 parse_int(weekly[src_idx]["chi_ky_vong_vnd"]) - remaining
             )
             new_due = (date.fromisoformat(due) + timedelta(days=extra_days)).isoformat()
-            dst_idx = _week_index_for_date(weekly, new_due)
+            dst_idx = _week_index_for_date(weeks, new_due)
             if dst_idx is not None:
                 weekly[dst_idx]["chi_ky_vong_vnd"] = str(
                     parse_int(weekly[dst_idx]["chi_ky_vong_vnd"]) + remaining

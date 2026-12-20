@@ -37,6 +37,7 @@ from app.llm.models import (
     AdvisoryScenarioContext,
     FallbackReason,
     ManualFallbackOption,
+    ModelUsage,
     PolicyReference,
     ScenarioClarification,
     ScenarioTraceOut,
@@ -121,6 +122,15 @@ class AdvisoryService:
             references = retrieve_policies(masked_message)
             retrieval.set_attribute("iuus.reference.count", len(references))
         outcome = self._parse_question(masked_message, analysis, preferred_id, context, references)
+        model_usage = self._llm.last_usage
+        if model_usage is not None:
+            model_usage = model_usage.model_copy(
+                update={
+                    "candidate_count": len(candidate_ids),
+                    "policy_excerpt_count": len(references),
+                    "includes_previous_scenario": context is not None,
+                }
+            )
         if check_consent is not None:
             check_consent()
         plan = outcome.plan
@@ -155,6 +165,7 @@ class AdvisoryService:
                     latency_ms=int((time.perf_counter() - t0) * 1000),
                     parsed_delay_days=plan.delay_days,
                     error_detail=str(exc),
+                    model_usage=model_usage,
                 )
                 raise
             stress_result = tools.stress(parsed_invoice_id, parsed_delay_days, baseline=analysis)
@@ -248,6 +259,7 @@ class AdvisoryService:
             repayment_broken=stress_result.repayment_broken if stress_result else None,
             risk_increased=stress_result.risk_increased if stress_result else None,
             error_detail=outcome.error_detail,
+            model_usage=model_usage,
         )
 
         return AdvisoryChatResponse(
@@ -259,6 +271,7 @@ class AdvisoryService:
             trace_id=trace_record.trace_id if trace_record else None,
             trace_mode=outcome.mode,
             trace_status=outcome.status,
+            model_usage=model_usage,
             timed_out=outcome.timed_out,
             manual_fallback=manual_fallback,
             stress_result=stress_result,
@@ -294,7 +307,7 @@ class AdvisoryService:
                 fallback_reason="not_configured",
             )
 
-        context = self._build_untrusted_context(analysis, previous, references)
+        context = self._build_untrusted_context(analysis, preferred_id, previous, references)
         messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         for shot in FEW_SHOT_EXAMPLES:
             messages.append({"role": "user", "content": shot["user"]})
@@ -387,6 +400,7 @@ class AdvisoryService:
     @staticmethod
     def _build_untrusted_context(
         analysis: CaseCashflowAnalysis,
+        preferred_id: str | None,
         previous: AdvisoryScenarioContext | None,
         references: list[PolicyReference],
     ) -> str:
@@ -408,6 +422,10 @@ class AdvisoryService:
         raw = json.dumps(
             {
                 "stress_candidates": candidates_payload,
+                "largest_collection_id": (
+                    candidates_payload[0]["record_id"] if candidates_payload else None
+                ),
+                "primary_repayment_id": preferred_id,
                 "previous_scenario": previous.model_dump(exclude={"sme_id"}) if previous else None,
                 "policy_references": [reference.model_dump() for reference in references],
             },
@@ -456,6 +474,7 @@ class AdvisoryService:
         repayment_broken: bool | None = None,
         risk_increased: bool | None = None,
         error_detail: str | None = None,
+        model_usage: ModelUsage | None = None,
     ) -> ScenarioTraceOut | None:
         if self._trace_store is None:
             return None
@@ -473,4 +492,5 @@ class AdvisoryService:
             repayment_broken=repayment_broken,
             risk_increased=risk_increased,
             error_detail=error_detail,
+            model_usage=model_usage,
         )

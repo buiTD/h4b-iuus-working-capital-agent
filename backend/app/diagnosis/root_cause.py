@@ -10,9 +10,11 @@ from statistics import median
 from typing import Any
 
 from app.cashflow.engine import CashflowAnalysisEngine
+from app.cashflow.models import CashflowForecast
 from app.config import AS_OF_DATE
 from app.db import get_readonly_connection, parse_int
 from app.diagnosis.models import DiagnosisFinding, DiagnosisReport, NonCreditLever
+from app.diagnosis.non_credit import select_mappable_payments
 from app.diagnosis.pain_codes import assign_pain_codes
 from app.mocks.models import Provenance
 
@@ -202,7 +204,7 @@ class DiagnosisEngine:
                 )
             )
 
-        levers = self._propose_levers(ar, ap, flow.funding_need_26w_vnd)
+        levers = self._propose_levers(ar, ap, flow)
 
         pain_codes, payroll_urgency, anchor_buyers = assign_pain_codes(
             self._db_path, normalized, funding_need_26w_vnd=flow.funding_need_26w_vnd
@@ -273,14 +275,11 @@ class DiagnosisEngine:
     def _propose_levers(
         ar: list[dict[str, Any]],
         ap: list[dict[str, Any]],
-        funding_need: int,
+        flow: CashflowForecast,
     ) -> list[NonCreditLever]:
         """Propose non-credit levers sized from open AR/AP before any borrowing."""
         levers: list[NonCreditLever] = []
-        collectible = sorted(
-            (r for r in ar if parse_int(r["con_lai_vnd"]) > 0),
-            key=lambda r: -parse_int(r["con_lai_vnd"]),
-        )[:5]
+        collectible = select_mappable_payments(flow.weeks, ar, receivable=True)
         if collectible:
             total = sum(parse_int(r["con_lai_vnd"]) for r in collectible)
             discounted = int(total * (1 - EARLY_COLLECTION_DISCOUNT_PCT))
@@ -289,7 +288,7 @@ class DiagnosisEngine:
                     lever="thu_som_cong_no",
                     title="Thu sớm công nợ khách hàng",
                     description=(
-                        f"Đàm phán thu sớm {len(collectible)} hóa đơn lớn nhất, chiết khấu "
+                        f"Đàm phán thu sớm {len(collectible)} hóa đơn đối chiếu được, chiết khấu "
                         f"thanh toán sớm {EARLY_COLLECTION_DISCOUNT_PCT:.0%}; thu về dự kiến "
                         f"{discounted:,} VND."
                     ),
@@ -300,14 +299,7 @@ class DiagnosisEngine:
                     },
                 )
             )
-        extendable = sorted(
-            (
-                r
-                for r in ap
-                if str(r["trang_thai"]) == "chua_den_han" and parse_int(r["con_lai_vnd"]) > 0
-            ),
-            key=lambda r: -parse_int(r["con_lai_vnd"]),
-        )[:5]
+        extendable = select_mappable_payments(flow.weeks, ap, receivable=False)
         if extendable:
             total = sum(parse_int(r["con_lai_vnd"]) for r in extendable)
             levers.append(
@@ -325,19 +317,17 @@ class DiagnosisEngine:
                     },
                 )
             )
-        if funding_need > 0:
-            covered = sum(lev.potential_amount_vnd for lev in levers)
-            remaining = max(0, funding_need - covered)
+        if flow.funding_need_26w_vnd > 0:
+            amount = flow.funding_need_26w_vnd
             levers.append(
                 NonCreditLever(
                     lever="von_chu",
                     title="Bổ sung vốn chủ sở hữu",
                     description=(
-                        "Phần nhu cầu còn lại sau tối ưu phi tín dụng có thể cân đối bằng "
-                        f"vốn chủ: {remaining:,} VND."
+                        "Nhập số vốn chủ doanh nghiệp có thể bổ sung. "
+                        f"Nhu cầu cơ sở là {amount:,} VND."
                     ),
-                    potential_amount_vnd=remaining,
-                    params={"amount_vnd": remaining},
+                    potential_amount_vnd=amount,
                 )
             )
         return levers

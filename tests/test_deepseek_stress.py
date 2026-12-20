@@ -84,6 +84,8 @@ def test_stress_api_works_without_model_and_chat_degrades(
         assert body["thinking"] == {"type": "disabled"}
         assert body["max_tokens"] == 256
         assert body["response_format"] == {"type": "json_object"}
+        assert "largest_collection_id" in body["messages"][-1]["content"]
+        assert "primary_repayment_id" in body["messages"][-1]["content"]
         if provider_status != 200:
             return httpx.Response(provider_status, json={"error": {"message": "test"}})
         return httpx.Response(
@@ -121,11 +123,21 @@ def test_stress_api_works_without_model_and_chat_degrades(
     first = client.post(chat, json=payload).json()
     assert first["llm_used"] == (provider_status == 200)
     assert first["stress_result"] == structured.json()
+    usage = first["model_usage"]
+    assert usage["model"] == "deepseek-flash"
+    assert usage["prompt_bytes"] > 0
+    assert usage["candidate_count"] >= 1
+    assert usage["input_tokens"] == (800 if provider_status == 200 else None)
+    assert usage["output_tokens"] == (40 if provider_status == 200 else None)
+    assert usage["cached_input_tokens"] == (25 if provider_status == 200 else None)
+    traces = client.get("/api/v1/advisory/SME_TRADING/traces").json()
+    assert traces[0]["model_usage"] == usage
     if provider_status != 200:
         assert first["fallback_reason"] == "provider_error"
         assert first["manual_fallback"]["endpoint"] == "/api/v1/stress-test/SME_TRADING"
     second = client.post(chat, json=payload).json()
     assert not second["llm_used"]
+    assert second["model_usage"] is None
     assert second["stress_result"] == structured.json()
     assert "hạn mức" in second["manual_fallback"]["reason"]
     assert calls == 1

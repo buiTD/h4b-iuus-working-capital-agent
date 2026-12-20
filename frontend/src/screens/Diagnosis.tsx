@@ -28,7 +28,7 @@ function leverControl(lever: Lever) {
   switch (lever.lever) {
     case "thu_som_cong_no": return { label: "Chiết khấu (%)", min: 0, max: 20, step: 0.1, initial: (lever.params.discount_pct ?? 0.02) * 100 };
     case "dan_no_ncc": return { label: "Số ngày giãn nợ", min: 1, max: 90, step: 1, initial: lever.params.extra_days ?? 14 };
-    case "von_chu": return { label: "Số tiền vốn chủ (VND)", min: 1, max: Math.max(1, lever.params.amount_vnd ?? lever.potential_amount_vnd), step: 1, initial: lever.params.amount_vnd ?? lever.potential_amount_vnd };
+    case "von_chu": return { label: "Số tiền vốn chủ (VND)", min: 1, max: Math.max(1, lever.params.amount_vnd ?? lever.potential_amount_vnd), step: 1, initial: lever.params.amount_vnd ?? "" };
   }
 }
 
@@ -189,6 +189,7 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
                   {needDelta !== 0 && <> <Money value={Math.abs(needDelta)} /></>}
                 </strong>
                 <ul className="bullet-list">{optimized.applied_levers.map((detail, index) => <li key={index}>{detail}</li>)}</ul>
+                <p className="muted small">RM dùng kết quả này để cân nhắc giảm vay. Dự báo và so sánh phương án bên cạnh vẫn dùng dòng tiền cơ sở.</p>
                 {Boolean(optimized.payables_after_horizon?.length) &&
                   <Notice tone="warn" title="Còn khoản phải trả sau tuần 26">
                     <ul className="bullet-list">{optimized.payables_after_horizon?.map((bill) =>

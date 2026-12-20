@@ -313,6 +313,18 @@ export interface SuggestedScenario {
   expected_date: string;
 }
 
+interface ModelUsage {
+  provider: string;
+  model: string;
+  prompt_bytes: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_input_tokens: number | null;
+  candidate_count: number;
+  policy_excerpt_count: number;
+  includes_previous_scenario: boolean;
+}
+
 export interface ScenarioTrace {
   trace_id: string;
   sme_id: string;
@@ -328,6 +340,7 @@ export interface ScenarioTrace {
   error_detail: string | null;
   latency_ms: number;
   created_at: string;
+  model_usage?: ModelUsage | null;
 }
 
 export interface ChatResponse {
@@ -338,6 +351,7 @@ export interface ChatResponse {
   trace_id?: string | null;
   trace_mode?: string;
   trace_status?: string;
+  model_usage?: ModelUsage | null;
   timed_out?: boolean;
   manual_fallback?: ManualFallbackOption | null;
   stress_result?: StressResult | null;
@@ -465,15 +479,18 @@ export const CONSENT_REQUIRED_EVENT = "h4b:consent-required";
 const CONSENT_KEY = (smeId: string) => `h4b.consent.${smeId.trim().toUpperCase()}`;
 const REVIEW_KEY = "h4b.review-states";
 let activeCase = "";
+const tabStorageFallback = new Map<string, string>();
 
 function storageGet(key: string): string | null {
-  try { return window.sessionStorage.getItem(key); } catch { return null; }
+  try { return window.sessionStorage.getItem(key); } catch { return tabStorageFallback.get(key) ?? null; }
 }
 function storageSet(key: string, value: string | null) {
+  if (value === null) tabStorageFallback.delete(key);
+  else tabStorageFallback.set(key, value);
   try {
     if (value === null) window.sessionStorage.removeItem(key);
     else window.sessionStorage.setItem(key, value);
-  } catch { /* storage unavailable: tokens live only for this request cycle */ }
+  } catch { /* Retain state for this open page when browser storage is blocked. */ }
 }
 
 type ReviewStates = Record<string, { sme: string; token: string; at: number }>;
@@ -493,10 +510,13 @@ export function setActiveCase(smeId: string) { activeCase = smeId.trim().toUpper
 export function consentToken(smeId: string): string | null { return storageGet(CONSENT_KEY(smeId)); }
 export function forgetConsent(smeId: string) { storageSet(CONSENT_KEY(smeId), null); }
 
-function stateHeaders(path: string): Record<string, string> {
-  const headers: Record<string, string> = {};
+function caseForRequest(path: string): string {
   const caseFromPath = /\/(SME[0-9A-Z_]+)(?:[/?]|$)/i.exec(path)?.[1] ?? /[?&]sme_id=([^&]+)/.exec(path)?.[1];
-  const smeId = decodeURIComponent(caseFromPath ?? activeCase).toUpperCase();
+  return decodeURIComponent(caseFromPath ?? activeCase).toUpperCase();
+}
+
+function stateHeaders(path: string, smeId: string): Record<string, string> {
+  const headers: Record<string, string> = {};
   const consent = smeId ? consentToken(smeId) : null;
   if (consent) headers[CONSENT_HEADER] = consent;
   if (path.includes("/review/sessions")) {
@@ -512,9 +532,12 @@ function stateHeaders(path: string): Record<string, string> {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const requestedCase = caseForRequest(path);
+  const headers = new Headers({ "Content-Type": "application/json", ...stateHeaders(path, requestedCase) });
+  new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
   const res = await fetch(path, {
     ...init,
-    headers: { "Content-Type": "application/json", ...stateHeaders(path), ...(init?.headers ?? {}) },
+    headers,
   });
   if (!res.ok) {
     let detail = res.statusText;
@@ -530,9 +553,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     if (res.status === 403 && code === "CONSENT_REQUIRED") {
       // The token is expired/revoked or the instance restarted: let the app ask again.
-      const target = (smeId || activeCase).toUpperCase();
-      if (target) forgetConsent(target);
-      window.dispatchEvent(new CustomEvent(CONSENT_REQUIRED_EVENT, { detail: { smeId: target } }));
+      const target = (smeId || requestedCase).toUpperCase();
+      // A late response belongs to the token sent with that request, not a newer grant.
+      if (target && consentToken(target) === headers.get(CONSENT_HEADER)) {
+        forgetConsent(target);
+        window.dispatchEvent(new CustomEvent(CONSENT_REQUIRED_EVENT, { detail: { smeId: target } }));
+      }
     }
     throw new ApiError(res.status, code, detail);
   }
@@ -574,7 +600,8 @@ export const api = {
         channel: "rm_ui",
       }),
     });
-    if (record.consent_token) storageSet(CONSENT_KEY(smeId), record.consent_token);
+    if (!record.consent_token) throw new Error("Máy chủ chưa trả mã xác nhận quyền truy cập. Hãy thử lại.");
+    storageSet(CONSENT_KEY(smeId), record.consent_token);
     return record;
   },
   listConsents: (smeId: string) =>
