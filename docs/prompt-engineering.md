@@ -2,7 +2,7 @@
 
 Tài liệu mô tả cấu hình LLM, kiểm soát dữ liệu, trace và cơ chế fallback trong
 `backend/app/llm/` (`prompts.py`, `client.py`, `guardrails.py`, `fallback.py`, `trace_store.py`,
-`service.py`). Tài liệu được kiểm tra đồng bộ tự động bằng unit test trong `tests/test_llm.py`.
+`service.py`, `budget.py`). Tài liệu được kiểm tra đồng bộ tự động bằng unit test trong `tests/test_llm.py`.
 
 ## 1. Nguyên tắc tách bạch Engine ↔ LLM
 
@@ -15,15 +15,21 @@ Tài liệu mô tả cấu hình LLM, kiểm soát dữ liệu, trace và cơ ch
 
 ## 2. Client & Typed Exceptions (`backend/app/llm/client.py`)
 
-- Chuẩn OpenAI-compatible `POST {LLM_BASE_URL}/chat/completions`, header `Authorization: Bearer {LLM_API_KEY}`.
-- Env cấu hình: `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` (mặc định `https://api.openai.com/v1`),
-  `LLM_TIMEOUT_SECONDS` (mặc định và giới hạn trên 10 giây cho toàn bộ cuộc gọi nhà cung cấp).
-- Tham số cố định: `temperature = 0`, `response_format = {"type": "json_object"}`.
+- Ba lựa chọn cấu hình là OpenAI-compatible Chat Completions, Anthropic Messages và DeepSeek Chat Completions.
+  Hai chế độ OpenAI và Anthropic có thể cấu hình `LLM_BASE_URL`. Chế độ `LLM_PROVIDER=deepseek`
+  dùng `DEEPSEEK_API_KEY` tại `https://api.deepseek.com/chat/completions`, mặc định model `deepseek-flash`.
+- `LLM_ROUTER_MODEL` hoặc `LLM_MODEL` chọn model phân loại. `LLM_TIMEOUT_SECONDS` có mặc định và giới hạn
+  trên 10 giây cho toàn bộ lượt gọi. Chat Completions dùng `temperature=0` và JSON object.
+- DeepSeek tắt thinking, yêu cầu tối đa 256 token đầu ra, giới hạn prompt 12.000 byte UTF-8 và đặt trước
+  mỗi lượt trong ngân sách 12 lượt trên 60 giây, 60 lượt trên 24 giờ của một SQLite dùng chung.
+  Luồng stress-test có cấu trúc gọi engine trực tiếp. [Cấu hình và chi phí demo](stress-test-provider.md)
 - Phân loại ngoại lệ (đều kế thừa `ValueError` để giữ tương thích caller):
-  - `LLMNotConfiguredError`: thiếu `LLM_API_KEY` hoặc `LLM_MODEL`.
+  - `LLMNotConfiguredError`: thiếu khóa hoặc model tương ứng với nhà cung cấp đang chọn.
   - `LLMTimeoutError`: bắt `httpx.TimeoutException` khi vượt `timeout_seconds` → ghi trace
     `mode="timeout_fallback"`, `status="timeout"`, trả `timed_out=True` kèm `manual_fallback`.
   - `LLMCallError`: lỗi HTTP hoặc mạng.
+  - `LLMCapacityError`: ngân sách cục bộ không còn lượt hoặc DeepSeek trả 402, 429, 503.
+    Router dùng quy tắc nội bộ và trả kèm điều khiển mô phỏng thủ công.
   - `LLMInvalidOutputError`: phản hồi thiếu nội dung, JSON lỗi hoặc sai kiểu object.
 
 ## 3. System Prompt (`backend/app/llm/prompts.py` — `SYSTEM_PROMPT`)
@@ -173,15 +179,16 @@ Kho quy tắc hiện gồm các đoạn đã rà soát về consent, dự báo, 
 
 - `LLM_PROVIDER=openai` dùng Chat Completions. Đặt `LLM_PROMPT_CACHE_KEY` khi endpoint tương thích đã hỗ trợ trường này.
 - `LLM_PROVIDER=anthropic` dùng Messages. Để `LLM_BASE_URL` trống để chọn endpoint mặc định. `LLM_ANTHROPIC_PROMPT_CACHE=1` đặt breakpoint sau các ví dụ cố định, trước câu hỏi và dữ liệu hồ sơ.
-- Dùng `LLM_ROUTER_MODEL` để chọn model riêng cho phân loại. Ứng dụng dùng `LLM_MODEL` nếu biến này để trống.
-- Khi provider trả số token đã cache, span phân loại ghi `iuus.llm.cached_input_tokens`. Độ dài prefix, model và chính sách cache của provider quyết định việc có hit. Test dùng provider giả lập để kiểm tra request và dữ liệu đo. Cache hit và thời gian trên Vercel cần kiểm chứng bằng model thực tế.
+- `LLM_PROVIDER=deepseek` dùng Chat Completions dạng JSON với `deepseek-flash` mặc định, riêng cho phân loại yêu cầu có văn bản. Bộ kiểm tra và engine vẫn quyết định hành động và tính toàn bộ số liệu. Chế độ này đã được kiểm tra bằng provider giả lập.
+- Dùng `LLM_ROUTER_MODEL` để chọn model riêng cho phân loại. Nếu biến này để trống, ứng dụng dùng `LLM_MODEL` hoặc model mặc định của nhà cung cấp nếu có.
+- Span phân loại ghi số token đầu vào, đầu ra và `iuus.llm.cached_input_tokens` nếu nhà cung cấp trả số liệu. Độ dài prefix, model và chính sách cache của provider quyết định việc có hit. Cache hit và thời gian trên Vercel cần kiểm chứng bằng model thực tế.
 
 ### Quan sát bằng OpenTelemetry
 
 Cài `pip install -e ".[telemetry]"`, kích hoạt môi trường Python của dự án rồi chạy
 `opentelemetry-instrument --traces_exporter console --metrics_exporter none --logs_exporter none python -m uvicorn app.main:app`
 để xem span của một lượt chat tại máy local.
-Để kết nối [Langfuse qua OTLP](https://langfuse.com/integrations/native/opentelemetry), chọn exporter `otlp_proto_http` và cấu hình endpoint, headers tương ứng bằng biến môi trường. Span chỉ có tên bước, hành động, chế độ dự phòng, số tham chiếu và số token cache. Các prompt và nội dung hồ sơ nằm ngoài dữ liệu xuất qua span.
+Để kết nối Langfuse qua OTLP, chọn exporter `otlp_proto_http` và cấu hình endpoint, headers tương ứng bằng biến môi trường. Span chỉ có tên bước, hành động, chế độ dự phòng, số tham chiếu và số token. Các prompt và nội dung hồ sơ nằm ngoài dữ liệu xuất qua span. [Langfuse OTLP](https://langfuse.com/integrations/native/opentelemetry)
 
 ### Dùng MCP trên máy demo
 

@@ -18,6 +18,7 @@ from app.diagnosis.models import OptimizeRequest
 from app.llm import fallback
 from app.llm.client import (
     LLMCallError,
+    LLMCapacityError,
     LLMClient,
     LLMInvalidOutputError,
     LLMNotConfiguredError,
@@ -358,6 +359,15 @@ class AdvisoryService:
                 status="fallback_success",
                 fallback_reason="not_configured",
             )
+        except LLMCapacityError as exc:
+            return _ParseOutcome(
+                plan=local,
+                llm_used=False,
+                mode="error_fallback",
+                status="fallback_success",
+                error_detail=str(exc),
+                fallback_reason="provider_error",
+            )
         except (LLMInvalidOutputError, LLMCallError, ValueError) as exc:
             logger.warning("LLM parse failed, using fallback parser: %s", type(exc).__name__)
             status_val: TraceStatus = (
@@ -412,11 +422,18 @@ class AdvisoryService:
         candidate_ids: list[str],
         outcome: _ParseOutcome,
     ) -> ManualFallbackOption:
-        reason = (
-            f"AI vượt quá thời gian chờ {self._llm.timeout_seconds:.0f}s."
-            if outcome.timed_out
-            else f"AI trả kết quả không hợp lệ ({outcome.error_detail or 'error'})."
-        )
+        reasons = {
+            "input_limit": "Yêu cầu đã vượt giới hạn dữ liệu gửi AI.",
+            "local_quota": "Đã chạm hạn mức gọi AI của ứng dụng.",
+            "budget_unavailable": "Chưa xác minh được hạn mức gọi AI.",
+            "provider_402": "Dịch vụ AI báo hết số dư hoặc hạn mức thanh toán.",
+            "provider_429": "Dịch vụ AI đang giới hạn số lượt gọi.",
+            "provider_503": "Dịch vụ AI đang quá tải.",
+        }
+        if outcome.timed_out:
+            reason = f"AI vượt quá thời gian chờ {self._llm.timeout_seconds:.0f}s."
+        else:
+            reason = reasons.get(outcome.error_detail or "", "Lượt gọi AI không hoàn tất.")
         return ManualFallbackOption(
             reason=f"{reason} RM có thể chạy kịch bản stress-test thủ công bằng nút hoặc endpoint.",
             endpoint=f"/api/v1/stress-test/{sme_id}",
