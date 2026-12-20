@@ -555,7 +555,7 @@ MVP chỉ gọi một dịch vụ bên ngoài là LLM (tùy chọn). CIC, Core B
 | E1 | CIC (Trung tâm Thông tin tín dụng NHNN) | Nhóm nợ, dư nợ, hạn mức | Mock | `GET /api/v1/mocks/cic/{sme_id}` |
 | E2 | Core Banking VPBank | Tài khoản, sao kê, hạn mức hiện hữu | Mock | `GET /api/v1/mocks/core-banking/{sme_id}` |
 | E3 | Nhà cung cấp hóa đơn điện tử / cổng Tổng cục Thuế | Hóa đơn, AR/AP, tờ khai | Mock | `GET /api/v1/mocks/e-invoice/{sme_id}` |
-| E4 | LLM provider (OpenAI-compatible / Anthropic) | Hiểu câu hỏi RM, diễn giải | Đang dùng khi có `LLM_API_KEY` | `POST /api/v1/advisory/{sme_id}/chat` |
+| E4 | LLM provider: DeepSeek (`deepseek-flash`, hiện là DeepSeek-V4.1-Flash-1214, endpoint `https://api.deepseek.com/chat/completions`); hoặc OpenAI-compatible / Anthropic | Phân loại câu hỏi RM thành kịch bản stress-test, diễn giải | Đang dùng khi có `DEEPSEEK_API_KEY` (hoặc `LLM_API_KEY`); lỗi/hết hạn mức thì dùng bộ phân loại quy tắc | `POST /api/v1/advisory/{sme_id}/chat` |
 | E5 | SSO/IAM ngân hàng (OIDC) | Định danh RM, phân quyền | Chưa có | — |
 | E6 | Ký số consent / eKYC | Consent hợp đồng (§8.7) | Chưa có | `POST /api/v1/consent` |
 
@@ -585,6 +585,8 @@ Khung mô tả cho mỗi API bên thứ ba (điền sau):
 | `H4B_CONSENT_MODE` | `store` (Vercel: `token`) | Mục 2.2 |
 | `H4B_STATE_SECRET` | khóa sandbox | Khóa ký token. **Đặt trên Vercel** (Project → Settings → Environment Variables) |
 | `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS` | trống / `10` | Bật trợ lý AI (mục 10) |
+| `DEEPSEEK_API_KEY`, `LLM_ROUTER_MODEL` | trống / `deepseek-flash` | Dùng khi `LLM_PROVIDER=deepseek`. Key đặt trong secret của backend, không commit |
+| `LLM_DEEPSEEK_RPM`, `LLM_DEEPSEEK_DAILY_CALLS` | `12` / `60` | Hạn mức gọi DeepSeek mỗi phút / mỗi ngày; `0` tắt gọi DeepSeek |
 
 ---
 

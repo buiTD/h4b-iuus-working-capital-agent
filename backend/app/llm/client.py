@@ -20,6 +20,8 @@ logger = logging.getLogger("h4b_wc_agent.llm")
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+# API alias; DeepSeek currently serves it with DeepSeek-V4.1-Flash-1214 (non-thinking mode below).
+# Legacy alias deepseek-v4-flash is routed to the same model. See api-docs.deepseek.com/quick_start/pricing.
 DEEPSEEK_MODEL = "deepseek-flash"
 DEEPSEEK_MAX_OUTPUT_TOKENS = 256
 DEEPSEEK_MAX_PROMPT_BYTES = 12000

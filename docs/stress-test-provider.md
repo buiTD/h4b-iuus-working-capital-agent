@@ -10,7 +10,7 @@ Case §6.1–6.4 requires a runnable AI Agent MVP with an end-to-end UI, allows 
 |---|---|
 | Consent, Analyze, Forecast and Non-credit Optimization | FastAPI, deterministic Python and SQLite. Zero LLM calls. |
 | Eligibility, Evaluate, structured Stress-test and presets | Deterministic Python. Zero LLM calls, including up to three local checks of alternate ranked plans. |
-| Optional free-text routing in Stress-test Copilot | `deepseek-flash` in non-thinking mode, one JSON classification attempt per submitted question. Existing actions include simulation, explaining or optimizing a case, and asking for clarification. Python validates the action, invoice and delay, then executes the same tools. |
+| Optional free-text routing in Stress-test Copilot | `deepseek-flash` (currently served by DeepSeek-V4.1-Flash-1214) in non-thinking mode, one JSON classification attempt per submitted question. Existing actions include simulation, explaining or optimizing a case, and asking for clarification. Python validates the action, invoice and delay, then executes the same tools. |
 | Recommend, RM Review, Publish and SME summary | Deterministic calculations and output construction. A relationship manager reviews and approves the advisory revision. Zero LLM calls. |
 | Later chatbot | Candidate `gemini-3.1-flash-lite`. Enable only in a separate approved channel with a shared project-level cap of four calls per rolling minute, leaving room below the supplied 5 RPM. |
 
