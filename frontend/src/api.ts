@@ -349,6 +349,7 @@ export interface ChatResponse {
     delay_days: number | null;
   } | null;
   tool_runs?: string[];
+  references?: { id: string; title: string; excerpt: string; source: string }[];
 }
 
 export interface AdvisoryScenarioContext {

@@ -176,3 +176,22 @@ class ConsentStore:
         """Reset all stored consent records (for tests)."""
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM consent_records")
+
+
+def collect_consent_ids(
+    store: ConsentStore, sme_id: str, scopes: tuple[ConsentScope, ...]
+) -> list[str]:
+    """Verify given scopes and return the active records for exactly one case."""
+    records = [record for record in reversed(store.list_consents(sme_id)) if not record.revoked]
+    ids: list[str] = []
+    for scope in scopes:
+        record = next((record for record in records if scope in record.scopes), None)
+        if record is None:
+            raise ConsentRequiredError(sme_id, scope)
+        if record.consent_id not in ids:
+            ids.append(record.consent_id)
+    return ids
+
+
+def require_consents(store: ConsentStore, sme_id: str, scopes: tuple[ConsentScope, ...]) -> None:
+    collect_consent_ids(store, sme_id, scopes)

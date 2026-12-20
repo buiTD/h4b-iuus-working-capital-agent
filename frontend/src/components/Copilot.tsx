@@ -15,6 +15,8 @@ const TOOL_LABELS: Record<string, string> = {
   diagnosis: "Chẩn đoán hồ sơ",
   stress_test: "Mô phỏng dòng tiền và kiểm tra nguồn trả",
   non_credit_simulation: "Mô phỏng phương án phi tín dụng",
+  policy_lookup: "Đối chiếu quy tắc nghiệp vụ",
+  classify_request: "Xác định yêu cầu của RM",
 };
 
 const FALLBACK_LABELS = {
@@ -154,6 +156,16 @@ export default function Copilot({ smeId, onClose, onStress, onManual, viewedScen
                 </button>}
             </div>}
             {result && <details className="details copilot-response-details"><summary>Diễn giải đầy đủ</summary><p className="copilot-reply-text">{reply.reply}</p></details>}
+            {Boolean(reply.references?.length) && <details className="details copilot-response-details" open={!result}>
+              <summary>Quy tắc tham chiếu</summary>
+              <ul className="bullet-list">{reply.references?.map((reference) =>
+                <li key={reference.id}>
+                  <strong>{reference.title}</strong>
+                  <p>{reference.excerpt}</p>
+                  <small className="muted">{reference.source}</small>
+                </li>
+              )}</ul>
+            </details>}
             {Boolean(reply.tool_runs?.length) && <details className="details copilot-response-details">
               <summary>Các bước đã chạy</summary>
               <ul className="bullet-list">{reply.tool_runs?.map((step) =>
