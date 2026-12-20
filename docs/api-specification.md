@@ -449,6 +449,7 @@ Response:
 | `tool_runs[]` | Công cụ đã chạy thật: `classify_request`, `cashflow_analysis`, `stress_test`, `diagnosis`, `non_credit_simulation`, `policy_lookup` |
 | `references[]` | Quy tắc nghiệp vụ được trích: `{id, title, excerpt, source}` |
 | `trace_id`, `trace_mode`, `trace_status` | Bản ghi trace trong `ai_scenario_traces` |
+| `model_usage` | Model, byte prompt, số token vào/ra/cache khi provider báo và số lượng dữ liệu ngữ cảnh. `null` khi chưa thử gọi provider. API trace cũng trả thông tin này, giữ tương thích với các bản ghi cũ. |
 
 Không cấu hình LLM: hệ thống phân loại câu hỏi theo quy tắc. Ví dụ câu được hiểu: “Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?”, “Nếu tăng lên 21 ngày thì sao?”, “Vì sao doanh nghiệp cần vay?”, “Phương án nào phù hợp nhất?”, “Làm sao giảm nhu cầu vay?”.
 

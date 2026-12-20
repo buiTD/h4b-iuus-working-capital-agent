@@ -108,7 +108,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
       <ScreenHeader
         step={4}
         title="So sánh phương án & ghép sản phẩm"
-        description="Sàng lọc sản phẩm theo điều kiện Appendix A, định cỡ khoản vay và xếp hạng theo khả năng đáp ứng."
+        description="So sánh số tiền tài trợ, thời điểm giải ngân, chi phí và khả năng trả nợ của từng phương án."
         actions={
           <button type="button" onClick={() => void run()} disabled={loading}>
             {loading ? <Spinner label="Đang đánh giá..." /> : analysis ? "Đánh giá lại" : "Đánh giá sản phẩm"}
@@ -142,9 +142,9 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
               </div>
             </div>
             <div>
-              <span className="muted small">Phải thu / Phải trả</span>
+              <span className="muted small">Nhu cầu vốn cơ sở (26 tuần)</span>
               <div className="summary-value">
-                <Money value={analysis.total_ar_vnd} /> / <Money value={analysis.total_ap_vnd} />
+                <Money value={analysis.forecast.funding_need_26w_vnd} />
               </div>
             </div>
           </div>
@@ -162,11 +162,13 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
               <div className="table-wrap"><table className="table option-comparison">
                 <thead><tr><th>Tiêu chí</th><th>{top.ma_san_pham}<small>{top.nha_cung_cap}</small></th><th>{peer.ma_san_pham}<small>{peer.nha_cung_cap}</small></th></tr></thead>
                 <tbody>
-                  <tr><th>Số tiền định cỡ</th><td><Money value={top.amount_vnd} /></td><td><Money value={peer.amount_vnd} /></td></tr>
+                  <tr><th>Số tiền tài trợ</th><td><Money value={top.amount_vnd} /></td><td><Money value={peer.amount_vnd} /></td></tr>
+                  <tr><th>Phần nhu cầu được đáp ứng</th><td>{(top.coverage_ratio * 100).toFixed(1)}%</td><td>{(peer.coverage_ratio * 100).toFixed(1)}%</td></tr>
                   <tr><th>Thời gian dùng vốn</th><td>{top.days_used ? top.days_used + " ngày" : "—"}</td><td>{peer.days_used ? peer.days_used + " ngày" : "—"}</td></tr>
                   <tr><th>Chi phí ước tính</th><td><Money value={top.estimated_cost_vnd} /></td><td><Money value={peer.estimated_cost_vnd} /></td></tr>
                   <tr><th>Chênh lệch chi phí</th><td>Mốc so sánh</td><td>{peer.estimated_cost_vnd !== null && top.estimated_cost_vnd !== null ? <Money value={peer.estimated_cost_vnd - top.estimated_cost_vnd} /> : "—"}</td></tr>
                   <tr><th>Nguồn trả</th><td>{top.repayment_sources.length} nguồn</td><td>{peer.repayment_sources.length} nguồn</td></tr>
+                  <tr><th>Giải ngân kịp nhu cầu</th><td>{top.timely ? "Có" : "Chưa đạt"}</td><td>{peer.timely ? "Có" : "Chưa đạt"}</td></tr>
                   <tr><th>Khả thi</th><td>{top.ready ? "Đạt kiểm tra" : "Có điều kiện"}</td><td>{peer.ready ? "Đạt kiểm tra" : "Có điều kiện"}</td></tr>
                 </tbody>
               </table></div>

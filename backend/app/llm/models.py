@@ -75,6 +75,20 @@ class PolicyReference(BaseModel):
     source: str
 
 
+class ModelUsage(BaseModel):
+    """Metadata for one attempted model request, with no prompt or raw case data."""
+
+    provider: str
+    model: str
+    prompt_bytes: int
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    candidate_count: int = 0
+    policy_excerpt_count: int = 0
+    includes_previous_scenario: bool = False
+
+
 class ScenarioTraceOut(BaseModel):
     """Persisted trace of an AI advisory / stress-scenario attempt (PII-masked)."""
 
@@ -92,6 +106,7 @@ class ScenarioTraceOut(BaseModel):
     error_detail: str | None = None
     latency_ms: int
     created_at: str
+    model_usage: ModelUsage | None = None
 
 
 class AdvisoryChatResponse(BaseModel):
@@ -108,6 +123,7 @@ class AdvisoryChatResponse(BaseModel):
     trace_id: str | None = None
     trace_mode: str = "fallback"
     trace_status: str = "fallback_success"
+    model_usage: ModelUsage | None = None
     timed_out: bool = False
     manual_fallback: ManualFallbackOption | None = None
     stress_result: StressTestResponse | None = None

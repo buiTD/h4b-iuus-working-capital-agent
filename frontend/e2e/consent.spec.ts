@@ -27,20 +27,71 @@ test.describe("Consent gate (BR-12, UC-06)", () => {
     await expectNoConsentError(page);
   });
 
-  test("tải lại trang vẫn giữ quyền đã cấp trong phiên làm việc", async ({ page }) => {
+  test("tải lại trang giữ đúng hồ sơ, màn hình và quyền đã cấp", async ({ page }) => {
     await openCaseWithConsent(page, "SME1091");
+    await goStep(page, "Dự báo dòng tiền");
     await page.reload();
-    await page.getByRole("button", { name: "Mở hồ sơ SME1091", exact: true }).first().click();
-    const drawer = page.getByRole("dialog");
-    await expect(drawer.getByText("Đã ghi nhận")).toBeVisible();
-    await drawer.getByRole("button", { name: "Tiếp tục phân tích" }).click();
+    await expect(page.locator(".top-context-id")).toHaveText("SME1091");
+    await expect(page.locator(".workspace-breadcrumb strong")).toHaveText("Dự báo dòng tiền");
+    await expect(page.locator(".top-consent")).toHaveText("Đã cấp quyền");
+    await expect(page.getByRole("heading", { name: "Số dư tiền mặt theo tuần" })).toBeVisible();
+    await expectNoConsentError(page);
+  });
+
+  test("cấp quyền, chạy tối ưu phi tín dụng rồi tiếp tục dự báo và so sánh", async ({ page }) => {
+    await openCaseWithConsent(page, "SME0009");
+    await page.locator(".sim-toggle input").first().check();
+    const evaluated = page.waitForResponse((res) =>
+      res.url().endsWith("/diagnosis/SME0009/optimize") && res.request().method() === "POST");
+    await page.getByRole("button", { name: "Chạy mô phỏng", exact: true }).click();
+    expect((await evaluated).ok()).toBe(true);
+    await expect(page.getByText("RM dùng kết quả này", { exact: false })).toBeVisible();
+    await expect(page.locator(".workspace-breadcrumb strong")).toHaveText("Phân tích & Tối ưu");
     await goStep(page, "Dự báo dòng tiền");
     await expect(page.getByRole("heading", { name: "Số dư tiền mặt theo tuần" })).toBeVisible();
+    await expect(page.locator(".decision-banner").filter({ visible: true })).toContainText("270–365 ngày");
+    await expect(page.getByText("Nhánh 4b", { exact: true })).toHaveCount(0);
+    await goStep(page, "So sánh phương án");
+    await expect(page.getByRole("heading", { name: "Bảng xếp hạng phương án" })).toBeVisible();
+    await expect(page.locator(".top-consent")).toHaveText("Đã cấp quyền");
     await expectNoConsentError(page);
   });
 
   test.describe(() => {
     test.use({ allowConsentDenied: true });
+
+    test("phản hồi 403 đến muộn không xóa quyền vừa gia hạn", async ({ page }) => {
+      await openCaseWithConsent(page, "SME0009");
+      await page.locator(".sim-toggle input").first().check();
+      const path = "**/api/v1/diagnosis/SME0009/optimize";
+      let unblock!: () => void;
+      const wait = new Promise<void>((resolve) => { unblock = resolve; });
+      await page.route(path, async (route) => {
+        await wait;
+        await route.fulfill({
+          status: 403,
+          json: { error: "CONSENT_REQUIRED", sme_id: "SME0009", detail: "Quyền cũ đã hết hạn" },
+        });
+      });
+      const started = page.waitForRequest((request) => request.url().endsWith("/diagnosis/SME0009/optimize"));
+      await page.getByRole("button", { name: "Chạy mô phỏng", exact: true }).click();
+      await started;
+      await page.evaluate(async () => {
+        const r = await fetch("/api/v1/consent", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sme_id: "SME0009" }),
+        });
+        const grant = await r.json();
+        sessionStorage.setItem("h4b.consent.SME0009", grant.consent_token);
+      });
+      const ended = page.waitForResponse((res) => res.url().endsWith("/diagnosis/SME0009/optimize"));
+      unblock();
+      expect((await ended).status()).toBe(403);
+      await expect(page.getByRole("button", { name: "Chạy mô phỏng", exact: true })).toBeEnabled();
+      await expect(page.locator(".top-consent")).toHaveText("Đã cấp quyền");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await goStep(page, "Dự báo dòng tiền");
+      await expect(page.getByRole("heading", { name: "Số dư tiền mặt theo tuần" })).toBeVisible();
+    });
 
     test("thu hồi quyền chặn ngay mọi bước và API", async ({ page }) => {
       await openCaseWithConsent(page, "SME0007");

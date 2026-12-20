@@ -3249,6 +3249,16 @@
             "title": "Trace Status",
             "default": "fallback_success"
           },
+          "model_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timed_out": {
             "type": "boolean",
             "title": "Timed Out",
@@ -5150,6 +5160,78 @@
         "title": "ManualFallbackOption",
         "description": "Structured guidance allowing the RM to run stress-test manually on timeout/failure."
       },
+      "ModelUsage": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "prompt_bytes": {
+            "type": "integer",
+            "title": "Prompt Bytes"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "cached_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Input Tokens"
+          },
+          "candidate_count": {
+            "type": "integer",
+            "title": "Candidate Count",
+            "default": 0
+          },
+          "policy_excerpt_count": {
+            "type": "integer",
+            "title": "Policy Excerpt Count",
+            "default": 0
+          },
+          "includes_previous_scenario": {
+            "type": "boolean",
+            "title": "Includes Previous Scenario",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "model",
+          "prompt_bytes"
+        ],
+        "title": "ModelUsage",
+        "description": "Metadata for one attempted model request, with no prompt or raw case data."
+      },
       "NonCreditLever": {
         "properties": {
           "lever": {
@@ -6558,6 +6640,16 @@
           "created_at": {
             "type": "string",
             "title": "Created At"
+          },
+          "model_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

@@ -70,7 +70,7 @@ export default function Forecast({ smeId, consented, onGoConsent, onDiagnosis, o
       <ScreenHeader
         step={3}
         title="Dự báo dòng tiền 26 tuần"
-        description="Số dư tiền tham chiếu theo tuần, nhu cầu vốn 13 và 26 tuần, so với vùng đệm an toàn."
+        description="Xem khi nào doanh nghiệp bắt đầu thiếu tiền, thiếu bao nhiêu và khi nào có thể phục hồi."
         actions={
           <button type="button" onClick={() => void run()} disabled={loading}>
             {loading ? <Spinner label="Đang tính..." /> : flow ? "Tính lại" : "Chạy dự báo"}
@@ -89,7 +89,7 @@ export default function Forecast({ smeId, consented, onGoConsent, onDiagnosis, o
           <div className="forecast-kpis">
             <div><div className="kpi-icons"><Wallet size={19} /><BalanceTrend flow={flow} /></div><Metric label="Tiền đầu kỳ" value={<Money value={flow.opening_balance_vnd} />} hint="Số dư khả dụng" /></div>
             <div><TriangleAlert size={19} /><Metric label="Thiếu hụt lớn nhất" value={<Money value={flow.factual_deficit_vnd} />} hint={flow.factual_deficit_vnd > 0 ? "Đáy ở tuần " + flow.lowest_week : "Số dư không âm"} tone={flow.factual_deficit_vnd > 0 ? "danger" : "ok"} /></div>
-            <div><CalendarDays size={19} /><Metric label="Tuần âm đầu tiên" value={flow.first_negative_week ? "Tuần " + flow.first_negative_week : "Không có"} hint="So với số dư bằng 0" /></div>
+            <div><CalendarDays size={19} /><Metric label="Bắt đầu thiếu tiền" value={flow.first_negative_week ? "Tuần " + flow.first_negative_week : "Không có"} hint="Tuần đầu tiên số dư dưới 0" /></div>
             <div><TrendingUp size={19} /><Metric label="Phục hồi vùng đệm" value={recovery ? "Tuần " + recovery.week : lastBufferBreach ? "Chưa phục hồi" : "Luôn đủ đệm"} hint="Đủ đệm đến cuối kỳ dự báo" tone={recovery || !lastBufferBreach ? "ok" : "warn"} /></div>
           </div>
           <div className="card forecast-chart-card">
@@ -97,7 +97,7 @@ export default function Forecast({ smeId, consented, onGoConsent, onDiagnosis, o
               <div><h3>Số dư tiền mặt theo tuần</h3><p className="muted">Chọn một tuần trên biểu đồ để xem dòng tiền vào và ra.</p></div>
               <details className="chart-help">
                 <summary aria-label="Giải thích vùng đệm"><CircleHelp size={18} /></summary>
-                <p>Vùng đệm là số tiền tối thiểu cần duy trì theo chính sách mô phỏng.</p>
+                <p>Thiếu hụt là số tiền cần để số dư về 0. Nhu cầu vốn tính thêm khoản dự phòng để doanh nghiệp tiếp tục chi trả.</p>
               </details>
             </div>
             <CashflowChart baseline={flow} />

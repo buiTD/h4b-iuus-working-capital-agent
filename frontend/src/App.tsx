@@ -26,11 +26,21 @@ const TABS = [
   { id: "review", label: "RM duyệt", icon: ClipboardCheck },
 ] as const;
 
+function readWorkspace() {
+  const saved = window.history.state?.h4bWorkspace;
+  const validTab = TABS.find(({ id }) => id === saved?.tab)?.id;
+  return {
+    smeId: typeof saved?.smeId === "string" && /^SME[0-9A-Z_]+$/.test(saved.smeId) ? saved.smeId : "SME0009",
+    tab: validTab ?? "dashboard" as WorkspaceTab,
+  };
+}
+
 export default function App() {
-  const [tab, setTab] = useState<WorkspaceTab>("dashboard");
-  const [visited, setVisited] = useState<Set<WorkspaceTab>>(new Set(["dashboard"]));
+  const [restoredWorkspace] = useState(readWorkspace);
+  const [tab, setTab] = useState<WorkspaceTab>(restoredWorkspace.tab);
+  const [visited, setVisited] = useState<Set<WorkspaceTab>>(new Set(["dashboard", restoredWorkspace.tab]));
   const [completed, setCompleted] = useState<Set<WorkspaceTab>>(new Set());
-  const [smeId, setSmeId] = useState("SME0009");
+  const [smeId, setSmeId] = useState<string>(restoredWorkspace.smeId);
   const [consented, setConsented] = useState(false);
   const [granting, setGranting] = useState(false);
   const [revoked, setRevoked] = useState(false);
@@ -38,6 +48,7 @@ export default function App() {
   const [grantError, setGrantError] = useState<unknown>(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [consentLost, setConsentLost] = useState(false);
+  const [requestedTab, setRequestedTab] = useState<WorkspaceTab | null>(null);
   const [screenEpoch, setScreenEpoch] = useState(0);
   const [copilotOpen, setCopilotOpen] = useState(() => window.matchMedia("(min-width: 1281px)").matches);
   const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 900px)").matches);
@@ -61,6 +72,10 @@ export default function App() {
   const showCopilot = tab === "stress" && copilotOpen;
 
   useEffect(() => {
+    window.history.replaceState({ ...window.history.state, h4bWorkspace: { smeId, tab } }, "");
+  }, [smeId, tab]);
+
+  useEffect(() => {
     setActiveCase(smeId);
     let active = true;
     const version = consentVersion.current;
@@ -70,6 +85,10 @@ export default function App() {
       const granted = Object.keys(SCOPE).every((required) => scopes.has(required));
       setConsented(granted);
       setRevoked(!granted && status.any_revoked);
+      if (!granted && smeId === restoredWorkspace.smeId && restoredWorkspace.tab !== "dashboard" && version === 0) {
+        setConsentLost(true);
+        setConsentOpen(true);
+      }
     }).catch((error: unknown) => {
       if (active && smeRef.current === smeId && consentVersion.current === version) setGrantError(error);
     });
@@ -114,6 +133,7 @@ export default function App() {
 
   const goTo = (id: WorkspaceTab, authorized = consented) => {
     if (id !== "dashboard" && !authorized) {
+      setRequestedTab(id);
       setConsentOpen(true);
       return;
     }
@@ -132,6 +152,7 @@ export default function App() {
       return;
     }
     if (normalized !== smeRef.current) {
+      setRequestedTab(null);
       setReviewDirty(false);
       smeRef.current = normalized;
       setSmeId(normalized);
@@ -173,8 +194,9 @@ export default function App() {
         // Stay on the current step and reload it with the renewed consent.
         setScreenEpoch((value) => value + 1);
       } else {
-        goTo("diagnosis", true);
+        goTo(requestedTab ?? "diagnosis", true);
       }
+      setRequestedTab(null);
     } catch (error) {
       setGrantError(error);
     } finally {
@@ -192,6 +214,7 @@ export default function App() {
     try {
       await api.revokeCaseConsents(smeId);
       setConsentLost(false);
+      setRequestedTab(null);
       setConsented(false);
       setRevoked(true);
       setCompleted(new Set());
@@ -285,21 +308,21 @@ export default function App() {
             <Dashboard smeId={smeId} consented={consented} revoked={revoked} revoking={revoking}
               scope={scope} error={consented || revoked ? grantError : null} onOpen={openProfile} onRevoke={() => void revokeConsent()} />
           </div>
-          {visited.has("forecast") && <div hidden={tab !== "forecast"}>
+          {consented && visited.has("forecast") && <div hidden={tab !== "forecast"}>
             <Forecast smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onDiagnosis={() => goTo("diagnosis")} onComplete={() => complete("forecast")} />
           </div>}
-          {visited.has("diagnosis") && <div hidden={tab !== "diagnosis"}>
+          {consented && visited.has("diagnosis") && <div hidden={tab !== "diagnosis"}>
             <Diagnosis smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onComplete={() => complete("diagnosis")} />
           </div>}
-          {visited.has("options") && <div hidden={tab !== "options"}>
+          {consented && visited.has("options") && <div hidden={tab !== "options"}>
             <Options smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onResult={(data) => { if (smeRef.current === smeId) { setAnalysis(data); complete("options"); } }} />
           </div>}
-          {visited.has("stress") && <div hidden={tab !== "stress"}>
+          {consented && visited.has("stress") && <div hidden={tab !== "stress"}>
             <StressTest smeId={smeId} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}
               copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview}
               copilotOpen={showCopilot} onOpenCopilot={() => setCopilotOpen(true)} onScenarioViewed={setViewedScenario} onComplete={() => complete("stress")} />
           </div>}
-          {visited.has("review") && <div hidden={tab !== "review"}>
+          {consented && visited.has("review") && <div hidden={tab !== "review"}>
             <Review smeId={smeId} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
               onGoConsent={() => setConsentOpen(true)} scenarioDraft={reviewScenario} onPublished={() => complete("review")} onDirtyChange={setReviewDirty} />
           </div>}

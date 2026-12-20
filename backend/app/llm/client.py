@@ -14,6 +14,7 @@ import httpx
 from opentelemetry import trace
 
 from app.llm.budget import reserve_attempt
+from app.llm.models import ModelUsage
 
 logger = logging.getLogger("h4b_wc_agent.llm")
 
@@ -67,6 +68,7 @@ class LLMClient:
         timeout: float | None = None,
     ) -> None:
         self._provider = os.environ.get("LLM_PROVIDER", "openai").strip().lower()
+        self.last_usage: ModelUsage | None = None
         key_name = "DEEPSEEK_API_KEY" if self._provider == "deepseek" else "LLM_API_KEY"
         self._api_key = (api_key if api_key is not None else os.environ.get(key_name, "")).strip()
         router_model = os.environ.get("LLM_ROUTER_MODEL", "").strip()
@@ -119,6 +121,7 @@ class LLMClient:
         Raises ValueError subclasses on unconfigured client, timeout, HTTP failure,
         or invalid JSON so callers can trace the failure and fall back cleanly.
         """
+        self.last_usage = None
         if not self.is_configured:
             raise LLMNotConfiguredError("LLM chưa được cấu hình")
         span = trace.get_current_span()
@@ -151,7 +154,7 @@ class LLMClient:
         return parsed
 
     def _record_usage(self, raw_usage: Any) -> None:
-        if not isinstance(raw_usage, dict):
+        if self.last_usage is None or not isinstance(raw_usage, dict):
             return
         details = raw_usage.get("prompt_tokens_details")
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
@@ -165,14 +168,12 @@ class LLMClient:
             ("cached_input_tokens", cached),
         ):
             if type(value) is int and value >= 0:
+                setattr(self.last_usage, key, value)
                 trace.get_current_span().set_attribute(f"iuus.llm.{key}", value)
 
     @staticmethod
-    def _reserve_deepseek(messages: list[dict[str, str]]) -> None:
-        if (
-            len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
-            > DEEPSEEK_MAX_PROMPT_BYTES
-        ):
+    def _reserve_deepseek(prompt_bytes: int) -> None:
+        if prompt_bytes > DEEPSEEK_MAX_PROMPT_BYTES:
             raise LLMCapacityError("input_limit")
         try:
             allowed = reserve_attempt(
@@ -187,9 +188,14 @@ class LLMClient:
 
     async def _request_content(self, messages: list[dict[str, str]]) -> tuple[str, Any]:
         async with asyncio.timeout(self._timeout):
+            prompt_bytes = len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
             if self._provider == "deepseek":
-                self._reserve_deepseek(messages)
+                self._reserve_deepseek(prompt_bytes)
             async with httpx.AsyncClient(timeout=self._timeout) as client:
+                self.last_usage = ModelUsage(
+                    provider=self._provider, model=self._model, prompt_bytes=prompt_bytes
+                )
+                trace.get_current_span().set_attribute("iuus.llm.prompt_bytes", prompt_bytes)
                 if self._provider == "anthropic":
                     return await self._request_anthropic(client, messages)
                 body: dict[str, Any] = {

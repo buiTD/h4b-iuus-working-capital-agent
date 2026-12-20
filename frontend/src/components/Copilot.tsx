@@ -226,6 +226,21 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
         <li key={step}>{TOOL_LABELS[step] ?? step}</li>
       )}</ul>
     </details>}
+    {reply.model_usage && <details className="details copilot-response-details">
+      <summary>Sử dụng AI và dữ liệu gửi đi</summary>
+      <dl className="kv">
+        <dt>Model</dt><dd>{reply.model_usage.model}</dd>
+        <dt>Token đầu vào</dt><dd>{reply.model_usage.input_tokens ?? "Provider chưa báo"}</dd>
+        <dt>Token đầu ra</dt><dd>{reply.model_usage.output_tokens ?? "Provider chưa báo"}</dd>
+        <dt>Token đầu vào từ cache</dt><dd>{reply.model_usage.cached_input_tokens ?? "Provider chưa báo"}</dd>
+        <dt>Kích thước prompt</dt><dd>{reply.model_usage.prompt_bytes.toLocaleString("vi-VN")} byte</dd>
+      </dl>
+      <p className="muted small">
+        Câu hỏi đã che thông tin nhận diện, {reply.model_usage.candidate_count} khoản thu ứng viên,
+        {" "}{reply.model_usage.policy_excerpt_count} trích đoạn quy tắc
+        {reply.model_usage.includes_previous_scenario ? " và một kịch bản trước của cùng hồ sơ" : ""}.
+      </p>
+    </details>}
     {fallback && <Notice tone="warn" title="Có thể chọn thủ công" action={
       <button type="button" className="btn-secondary btn-sm" onClick={() => onManual({ invoiceId: fallback.suggested_invoice_id, days: fallback.suggested_delay_days })}>Mở stress-test</button>
     }>{fallback.reason}</Notice>}
