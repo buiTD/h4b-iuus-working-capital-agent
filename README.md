@@ -202,6 +202,7 @@ Bộ test (`frontend/e2e/`) gồm 16 kịch bản: consent (khóa bước, cấp
 * Thứ tự xếp hạng phương án vẫn theo tiêu chí deterministic (ready → timely → residual → chi phí → tốc độ); `score` hiển thị tham khảo cho RM.
 * Trợ lý điều phối mô phỏng, giải thích, tối ưu hoặc hỏi lại. Khi yêu cầu có cả mô phỏng và tìm nguyên nhân, hệ thống chạy lần lượt hai công cụ. Dữ liệu hồ sơ trong demo là dữ liệu mô phỏng. Buyer Payment Reliability nằm ở Roadmap sau MVP.
 * [Đối chiếu 10 bước xây AI agent](docs/prompt-engineering.md#9-đối-chiếu-10-bước-xây-ai-agent) ghi rõ cách chạy MCP local, truy xuất quy tắc, theo dõi bằng OpenTelemetry và đo prompt caching.
+* [Cấu hình model và chi phí demo Stress-test](docs/stress-test-provider.md) ghi rõ cách bật DeepSeek cho phân loại câu hỏi, hạn mức, chế độ dự phòng và kế hoạch dùng Gemini cho chatbot.
 
 ### Testing 5 Tình huống Demo (đã chạy end-to-end trên dataset thật, kiểm chứng lại theo BRD 16/12/2026)
 * [x] **Tình huống 1 — `SME0009` (thi_truong, nhánh 4b):** nhu cầu 5,306 tỷ; 5/14 phương án qua Appendix A; top `P-MB-WC` **ready** (5,306 tỷ, 124 ngày dùng vốn, chi phí 229,2 triệu, điểm 75); VPBank alternative `P-VPB-REV` (chi phí 262,2 triệu, cao hơn 33,0 triệu, điểm 73) kèm reason_gap; quyết định `conditional_financing`.

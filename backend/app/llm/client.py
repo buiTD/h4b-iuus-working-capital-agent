@@ -1,4 +1,4 @@
-"""Provider adapter for OpenAI-compatible chat and Anthropic Messages."""
+"""Provider adapter for OpenAI-compatible chat, DeepSeek and Anthropic Messages."""
 
 from __future__ import annotations
 
@@ -7,15 +7,22 @@ import json
 import logging
 import math
 import os
+import sqlite3
 from typing import Any
 
 import httpx
 from opentelemetry import trace
 
+from app.llm.budget import reserve_attempt
+
 logger = logging.getLogger("h4b_wc_agent.llm")
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_MODEL = "deepseek-flash"
+DEEPSEEK_MAX_OUTPUT_TOKENS = 256
+DEEPSEEK_MAX_PROMPT_BYTES = 12000
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
@@ -31,8 +38,19 @@ class LLMCallError(ValueError):
     """Raised when an upstream LLM HTTP/protocol failure occurs."""
 
 
+class LLMCapacityError(LLMCallError):
+    """Local policy or provider capacity blocked an inference attempt."""
+
+
 class LLMInvalidOutputError(ValueError):
     """Raised when the LLM returns malformed or non-object JSON."""
+
+
+def _budget_setting(name: str, default: int) -> int:
+    try:
+        return max(0, min(default, int(os.environ.get(name, str(default)))))
+    except ValueError:
+        return 0
 
 
 class LLMClient:
@@ -45,18 +63,23 @@ class LLMClient:
         base_url: str | None = None,
         timeout: float | None = None,
     ) -> None:
-        self._api_key = (
-            api_key if api_key is not None else os.environ.get("LLM_API_KEY", "")
-        ).strip()
         self._provider = os.environ.get("LLM_PROVIDER", "openai").strip().lower()
+        key_name = "DEEPSEEK_API_KEY" if self._provider == "deepseek" else "LLM_API_KEY"
+        self._api_key = (api_key if api_key is not None else os.environ.get(key_name, "")).strip()
         router_model = os.environ.get("LLM_ROUTER_MODEL", "").strip()
+        default_model = DEEPSEEK_MODEL if self._provider == "deepseek" else ""
         self._model = (
-            model if model is not None else router_model or os.environ.get("LLM_MODEL", "")
-        ).strip()
+            model.strip()
+            if model is not None
+            else router_model or os.environ.get("LLM_MODEL", "").strip() or default_model
+        )
         default_url = ANTHROPIC_BASE_URL if self._provider == "anthropic" else DEFAULT_BASE_URL
         self._base_url = (
             base_url if base_url is not None else os.environ.get("LLM_BASE_URL", "").strip()
         ).rstrip("/") or default_url
+        # A dedicated provider key must go only to the provider's own endpoint.
+        if self._provider == "deepseek":
+            self._base_url = DEEPSEEK_BASE_URL
         self._cache_key = os.environ.get("LLM_PROMPT_CACHE_KEY", "").strip()
         self._anthropic_cache = os.environ.get("LLM_ANTHROPIC_PROMPT_CACHE", "1").strip() == "1"
         raw_timeout = timeout if timeout is not None else os.environ.get("LLM_TIMEOUT_SECONDS")
@@ -73,7 +96,9 @@ class LLMClient:
     @property
     def is_configured(self) -> bool:
         """True only when both API key and model are set."""
-        return bool(self._api_key and self._model and self._provider in {"openai", "anthropic"})
+        return bool(
+            self._api_key and self._model and self._provider in {"openai", "anthropic", "deepseek"}
+        )
 
     @property
     def model_name(self) -> str:
@@ -92,17 +117,27 @@ class LLMClient:
         or invalid JSON so callers can trace the failure and fall back cleanly.
         """
         if not self.is_configured:
-            raise LLMNotConfiguredError("LLM chưa được cấu hình (thiếu LLM_API_KEY/LLM_MODEL)")
+            raise LLMNotConfiguredError("LLM chưa được cấu hình")
+        span = trace.get_current_span()
+        span.set_attribute("iuus.llm.provider", self._provider)
         try:
-            content, cached_input_tokens = asyncio.run(self._request_content(messages))
+            content, usage = asyncio.run(self._request_content(messages))
         except (TimeoutError, httpx.TimeoutException) as exc:
             logger.warning("LLM request timed out after %.1fs", self._timeout)
             raise LLMTimeoutError(f"LLM request timed out after {self._timeout:.1f}s") from exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in {402, 429, 503}:
+                raise LLMCapacityError(f"provider_{status}") from exc
+            raise LLMCallError("LLM provider request failed") from exc
         except httpx.HTTPError as exc:
             logger.warning("LLM call failed, falling back to deterministic mode")
             raise LLMCallError("LLM provider request failed") from exc
+        except (LLMCapacityError, LLMInvalidOutputError):
+            raise
         except (TypeError, ValueError, KeyError, IndexError) as exc:
             raise LLMInvalidOutputError("LLM provider response has no message") from exc
+        self._record_usage(usage)
         try:
             parsed = json.loads(content)
         except (TypeError, json.JSONDecodeError) as exc:
@@ -110,14 +145,47 @@ class LLMClient:
             raise LLMInvalidOutputError("LLM returned invalid JSON") from exc
         if not isinstance(parsed, dict):
             raise LLMInvalidOutputError("LLM response is not a JSON object")
-        span = trace.get_current_span()
-        span.set_attribute("iuus.llm.provider", self._provider)
-        if type(cached_input_tokens) is int and cached_input_tokens >= 0:
-            span.set_attribute("iuus.llm.cached_input_tokens", cached_input_tokens)
         return parsed
 
-    async def _request_content(self, messages: list[dict[str, str]]) -> tuple[str, int | None]:
+    def _record_usage(self, raw_usage: Any) -> None:
+        if not isinstance(raw_usage, dict):
+            return
+        details = raw_usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if self._provider == "deepseek":
+            cached = raw_usage.get("prompt_cache_hit_tokens")
+        elif self._provider == "anthropic":
+            cached = raw_usage.get("cache_read_input_tokens")
+        for key, value in (
+            ("input_tokens", raw_usage.get("prompt_tokens", raw_usage.get("input_tokens"))),
+            ("output_tokens", raw_usage.get("completion_tokens", raw_usage.get("output_tokens"))),
+            ("cached_input_tokens", cached),
+        ):
+            if type(value) is int and value >= 0:
+                trace.get_current_span().set_attribute(f"iuus.llm.{key}", value)
+
+    @staticmethod
+    def _reserve_deepseek(messages: list[dict[str, str]]) -> None:
+        if (
+            len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
+            > DEEPSEEK_MAX_PROMPT_BYTES
+        ):
+            raise LLMCapacityError("input_limit")
+        try:
+            allowed = reserve_attempt(
+                os.environ.get("H4B_APP_DB", "h4b_app.sqlite"),
+                per_minute=_budget_setting("LLM_DEEPSEEK_RPM", 12),
+                per_day=_budget_setting("LLM_DEEPSEEK_DAILY_CALLS", 60),
+            )
+        except sqlite3.Error as exc:
+            raise LLMCapacityError("budget_unavailable") from exc
+        if not allowed:
+            raise LLMCapacityError("local_quota")
+
+    async def _request_content(self, messages: list[dict[str, str]]) -> tuple[str, Any]:
         async with asyncio.timeout(self._timeout):
+            if self._provider == "deepseek":
+                self._reserve_deepseek(messages)
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 if self._provider == "anthropic":
                     return await self._request_anthropic(client, messages)
@@ -127,7 +195,10 @@ class LLMClient:
                     "temperature": 0,
                     "response_format": {"type": "json_object"},
                 }
-                if self._cache_key:
+                if self._provider == "deepseek":
+                    body["thinking"] = {"type": "disabled"}
+                    body["max_tokens"] = DEEPSEEK_MAX_OUTPUT_TOKENS
+                elif self._cache_key:
                     body["prompt_cache_key"] = self._cache_key
                 response = await client.post(
                     f"{self._base_url}/chat/completions",
@@ -138,14 +209,19 @@ class LLMClient:
                 payload = response.json()
                 if not isinstance(payload, dict):
                     raise LLMInvalidOutputError("LLM provider response is not an object")
-                usage = payload.get("usage")
-                details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
-                cached_tokens = details.get("cached_tokens") if isinstance(details, dict) else None
-                return payload["choices"][0]["message"]["content"], cached_tokens
+                choice = payload["choices"][0]
+                if (
+                    self._provider == "deepseek"
+                    and isinstance(choice, dict)
+                    and choice.get("finish_reason") == "length"
+                ):
+                    self._record_usage(payload.get("usage"))
+                    raise LLMInvalidOutputError("DeepSeek reply exceeded the generation limit")
+                return choice["message"]["content"], payload.get("usage")
 
     async def _request_anthropic(
         self, client: httpx.AsyncClient, messages: list[dict[str, str]]
-    ) -> tuple[str, int | None]:
+    ) -> tuple[str, Any]:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         conversation = [m.copy() for m in messages if m["role"] != "system"]
         # The last message contains the case question; cache only the stable examples before it.
@@ -181,6 +257,4 @@ class LLMClient:
             for block in payload["content"]
             if isinstance(block, dict) and block.get("type") == "text"
         )
-        usage = payload.get("usage")
-        cached_tokens = usage.get("cache_read_input_tokens") if isinstance(usage, dict) else None
-        return content, cached_tokens
+        return content, payload.get("usage")
