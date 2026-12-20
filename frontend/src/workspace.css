@@ -289,7 +289,10 @@ button.copilot-toggle:hover { color: #302795; background: #e7e3ff; }
 }
 .copilot-panel { min-width: 0; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: #fff; }
 .copilot-heading { display: flex; align-items: center; gap: 10px; padding: 18px; border-bottom: 1px solid var(--line-2); }
-.copilot-heading > button { margin-left: auto; }
+.copilot-heading > button:first-of-type { margin-left: auto; }
+.copilot-turn + .copilot-turn { border-top: 1px dashed var(--line-2); margin-top: 10px; }
+.copilot-followups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.copilot-followups .btn-sm { font-size: 11px; text-align: left; }
 .copilot-heading h2 { font-size: 16px; margin: 0 0 2px; letter-spacing: -.03em; }
 .copilot-heading div > span { color: var(--muted); font-size: 11px; }
 .copilot-symbol { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; background: var(--indigo-soft); color: var(--indigo); }
@@ -439,7 +442,9 @@ button.evidence-tile:hover { background: #eaf6f0; border-color: #b8dbcd; }
 @media (max-width: 1280px) {
   .enterprise-shell { --nav-width: 205px; }
   .enterprise-shell.copilot-open { --rail-width: 0px; }
-  .workspace-copilot { position: fixed; z-index: 16; inset: 64px 0 0 auto; width: min(360px, 100%); height: auto; box-shadow: -12px 0 28px #0e453129; }
+  /* align-self:start (desktop rail) also shrinks a fixed box to its content in modern
+     browsers, pushing the chat composer off-screen once the conversation grows. */
+  .workspace-copilot { position: fixed; z-index: 16; inset: 64px 0 0 auto; width: min(360px, 100%); height: calc(100dvh - 64px); align-self: stretch; box-shadow: -12px 0 28px #0e453129; }
 }
 @media (max-width: 900px) {
   .enterprise-shell, .enterprise-shell.sidebar-collapsed { --nav-width: 64px; }
@@ -456,7 +461,7 @@ button.evidence-tile:hover { background: #eaf6f0; border-color: #b8dbcd; }
   .workspace-topbar { min-height: 54px; padding: 6px 8px; }
   .workspace-breadcrumb, .top-meta, .top-avatar { display: none; }
   .workspace-context { width: 100%; justify-content: space-between; gap: 5px; }
-  .workspace-copilot { top: 54px; }
+  .workspace-copilot { top: 54px; height: calc(100dvh - 54px); }
   .workspace-main { padding: 13px 9px 0; }
   .workspace-main .screen-header { align-items: flex-start; }
   .customer-hero { min-height: 0; grid-template-columns: minmax(0,1fr); padding: 20px 14px; margin-bottom: 13px; }

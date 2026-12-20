@@ -1,119 +1,594 @@
-# API Specification — H4B AI Working Capital Decision Agent (D7)
+# API Specification — IuuS AI Working Capital Decision Agent (D7)
 
-Base URL: `http://127.0.0.1:8000` · FastAPI · OpenAPI tự sinh tại `/docs`.
+| Mục | Giá trị |
+|---|---|
+| Phiên bản tài liệu | 2.0 (20/12/2026) |
+| Phiên bản API | `v1` (tiền tố `/api/v1`), app `0.1.0` |
+| Hợp đồng máy đọc được | [`docs/openapi.json`](openapi.json) (OpenAPI 3.1, sinh từ code bằng `python scripts/export_openapi.py`; test `tests/test_openapi_contract.py` chặn lệch) |
+| Swagger UI | `GET /docs` · ReDoc `GET /redoc` · JSON `GET /openapi.json` |
+| Base URL | Local: `http://127.0.0.1:8000` · Frontend dev proxy: `http://localhost:5173` · Vercel: `https://<deployment>.vercel.app` (cùng origin với UI) |
+| Phạm vi | 33 operation nội bộ trên 32 path (mục 4–11). API gọi **bên thứ ba** để khung ở mục 13, sẽ bổ sung sau |
 
-Nguyên tắc chung:
+**Thay đổi so với 1.x**
 
-- Mọi endpoint đọc dữ liệu đều yêu cầu **consent** theo cặp `(sme_id, scope)` qua `POST /api/v1/consent`. Thiếu hoặc đã thu hồi consent → `403 CONSENT_REQUIRED`.
-- Dataset SQLite mở read-only (`?mode=ro`); mọi truy vấn lọc theo `sme_id`, và các endpoint phiên review hỗ trợ kiểm tra `?sme_id=...` để chặn rò rỉ chéo khách hàng (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
-- Mọi response tư vấn đều kèm `disclaimer` "không phải kết quả thẩm định hay cam kết phê duyệt tín dụng".
-- Sai tham số nghiệp vụ → `422`; sai trạng thái workflow review hoặc vi phạm guardrail ngôn từ → `409 REVIEW_WORKFLOW_ERROR`; dataset lỗi → `503 DATASET_CONFIG_ERROR`.
+- Thêm `consent_token` trong `POST /api/v1/consent` và header `X-H4B-Consent` (mục 2.3) để consent không bị mất khi deploy serverless nhiều instance.
+- Thêm `GET /api/v1/consent/{sme_id}/status` (consent có hiệu lực trên instance đang phục vụ).
+- Thêm `state_token` trong mọi `ReviewSessionOut` và header `X-H4B-Review-State` (mục 2.4) để phiên RM review tiếp tục được trên instance khác.
+- Chuẩn hóa error envelope `ErrorResponse` và bảng mã lỗi (mục 3), đã khai báo trong OpenAPI cho từng endpoint.
+- Bổ sung request/response, ràng buộc tham số và ví dụ cho toàn bộ endpoint.
 
-## 1. System & Consent
+---
 
-| Method | Path | Mô tả |
+## 1. Quy ước chung
+
+| Quy ước | Mô tả |
+|---|---|
+| Định dạng | JSON UTF-8, `Content-Type: application/json`. Tên trường giữ nguyên thuật ngữ dataset (tiếng Việt không dấu, ví dụ `pham_vi_tu_van`) |
+| Tiền | Số nguyên VND, hậu tố `_vnd`. Tài khoản USD tách riêng, không cộng vào dòng tiền VND |
+| Ngày giờ | Ngày `YYYY-MM-DD`; thời điểm ISO-8601 UTC (`2026-12-20T08:04:51+00:00`) |
+| Ngày chốt dữ liệu | `as_of_date = 2026-12-03` (cố định theo dataset) |
+| Tỷ lệ | Số thập phân (`annual_rate: 0.1036` = 10,36%/năm; `coverage_ratio: 1.0`) |
+| Trường chung của response tư vấn | `is_mock: true`, `as_of_date`, `disclaimer` (“không phải kết quả thẩm định hay cam kết phê duyệt tín dụng”), `provenance` |
+| `provenance` | `{source_system, source_tables[], record_ids[], query_sme_id}` — truy vết số liệu tới bảng/bản ghi gốc |
+| Mã hồ sơ | `sme_id` dạng `SME0009`; mã sản phẩm `ma_san_pham` dạng `P-VPB-REV`; mã khoản thu `AR-SME0009-0055` |
+| Dataset | SQLite read-only (`?mode=ro`, `H4B_DATA_DB`). Trạng thái ứng dụng (consent, review, trace AI) ở DB riêng `H4B_APP_DB` |
+| Xác thực người dùng | Sandbox chưa có SSO; định danh RM truyền trong body (`created_by`, `actor`) và được ghi audit. Khi tích hợp ngân hàng sẽ thay bằng OAuth2/OIDC (mục 13) |
+
+---
+
+## 2. Consent, header trạng thái và bảo vệ dữ liệu
+
+### 2.1 Mô hình consent (BR-12, §8.7)
+
+- Consent gắn với cặp `(sme_id, scope)`. Scope: `cic`, `core_banking`, `e_invoice`.
+- Mọi endpoint đọc dữ liệu hồ sơ kiểm tra consent **trước** khi truy vấn. Thiếu/đã thu hồi → `403 CONSENT_REQUIRED` (kèm `required_scope`).
+- Consent của SME này không mở quyền cho SME khác. Thu hồi có hiệu lực ngay.
+
+| Nhóm endpoint | Scope bắt buộc |
+|---|---|
+| `mocks/cic`, `eligibility/*`, `credit-file/*` | `cic` |
+| `mocks/core-banking`, `cashflow/forecast` | `core_banking` |
+| `mocks/e-invoice` | `e_invoice` |
+| `diagnosis`, `diagnosis/optimize` | `core_banking` + `e_invoice` |
+| `cashflow/analyze`, `cashflow/evaluate`, `stress-test/*`, `advisory/{sme_id}/*`, `review/*` | cả 3 scope |
+
+### 2.2 Chế độ consent (`H4B_CONSENT_MODE`)
+
+| Chế độ | Khi nào | Nguồn được tin |
 |---|---|---|
-| GET | `/health` | Kiểm tra dataset: bảng thiếu, số bản ghi |
-| POST | `/api/v1/consent` | Ghi consent `{sme_id, scopes[], granted_by, channel?, note?}` → `201` |
-| GET | `/api/v1/consent/{sme_id}` | Liệt kê consent của một SME |
-| POST | `/api/v1/consent/{sme_id}/{consent_id}/revoke` | Thu hồi consent theo `sme_id`; các bước duyệt/xuất bản tiếp theo sẽ trả `403 CONSENT_REQUIRED` |
-| POST | `/api/v1/consent/{sme_id}/revoke` | Thu hồi mọi consent đang hiệu lực của hồ sơ trong một giao dịch. Trả `revoked_count` |
+| `store` (mặc định) | Chạy local một tiến trình, test | Bản ghi trong `H4B_APP_DB` **hoặc** token hợp lệ |
+| `token` | Vercel/serverless (đặt sẵn trong `backend/vercel_entry.py`) | **Chỉ** token hợp lệ gửi kèm request. DB của instance chỉ giữ bản audit và dấu thu hồi |
 
-Consent và thời điểm thu hồi lưu trong SQLite ứng dụng `H4B_APP_DB`.
+Lý do: mỗi instance serverless có `/tmp/h4b_app.sqlite` riêng. Consent ghi ở instance A không tồn tại ở instance B, nên request kế tiếp có thể nhận `403` dù RM vừa cấp quyền. Token ký HMAC giúp mọi instance xác minh cùng một consent.
 
-Scopes: `cic`, `core_banking`, `e_invoice`.
+### 2.3 Header `X-H4B-Consent`
 
-## 2. Mock external services
+- Lấy từ `consent_token` trong response `POST /api/v1/consent`. Hết hạn sau `consent_token_expires_in` giây (mặc định 43.200 = 12 giờ).
+- Gửi trong **mọi** request đọc dữ liệu của hồ sơ đó. Có thể ghép nhiều token bằng dấu phẩy (tối đa 8); server chỉ dùng token có `sme_id` trùng hồ sơ được hỏi.
+- Token sai chữ ký, hết hạn, khác loại hoặc khác hồ sơ bị bỏ qua (tương đương không gửi).
+- Khi thu hồi (`POST .../revoke`), gửi kèm token để instance ghi dấu thu hồi cho đúng `consent_id`; client xóa token ngay sau đó.
+- Frontend lưu token trong `sessionStorage` của tab. Khi nhận `403 CONSENT_REQUIRED`, frontend xóa token và mở lại hộp xác nhận quyền.
 
-| Method | Path | Consent | Mô tả |
+### 2.4 Header `X-H4B-Review-State`
+
+- Mọi response `ReviewSessionOut` có `state_token`: bản phát lại gọn của phiên (trạng thái, revision, overrides, kịch bản, audit). Snapshot phân tích không nằm trong token mà được engine tính lại từ dataset read-only.
+- Gửi lại khi gọi `/api/v1/review/sessions/{session_id}/*` (hoặc tối đa 5 token cho `GET /review/sessions?sme_id=`). Instance chưa có phiên sẽ dựng lại phiên. Token có audit ngắn hơn bản trên server bị bỏ qua, nên không thể quay lui trạng thái.
+- Token chỉ dựng lại dữ liệu; mọi thao tác vẫn kiểm tra consent đủ 3 scope.
+
+### 2.5 Định dạng token
+
+`<base64url(zlib(JSON))>.<base64url(HMAC-SHA256)>`; khóa ký `H4B_STATE_SECRET` (bắt buộc đặt giống nhau trên mọi instance; thiếu thì dùng khóa sandbox và ghi cảnh báo). Token được ký, **không mã hóa**, nên không chứa PII: consent token chỉ có ID, scope, thời điểm; review token chỉ có ID, ghi chú RM đã che PII và overrides.
+
+### 2.6 PII (§8.7)
+
+Mã số thuế (`SYN****009`), số tài khoản (giữ tối đa 4 số cuối), tên đối tác, nội dung giao dịch, ghi chú RM và câu hỏi chat được che trước khi trả ra, ghi log, gửi LLM hoặc lưu trace. Đường dẫn trong access log cũng được che.
+
+---
+
+## 3. Lỗi
+
+### 3.1 Envelope
+
+```json
+{
+  "error": "CONSENT_REQUIRED",
+  "detail": "Chưa có xác nhận đồng ý (consent) phạm vi 'core_banking' cho hồ sơ SME0009.",
+  "sme_id": "SME0009",
+  "required_scope": "core_banking"
+}
+```
+
+Lỗi validate tham số dùng định dạng FastAPI: `{"detail": [{"type", "loc", "msg", "input", "ctx"}]}`. Lỗi nghiệp vụ `422` dạng `{"detail": "<thông điệp>"}`.
+
+### 3.2 Bảng mã
+
+| HTTP | `error` | Khi nào | Trường thêm | Client nên làm |
+|---|---|---|---|---|
+| 403 | `CONSENT_REQUIRED` | Thiếu/thu hồi/hết hạn consent theo scope | `sme_id`, `required_scope` | Xóa token, yêu cầu RM xác nhận lại quyền |
+| 403 | `CROSS_CUSTOMER_ACCESS_DENIED` | `?sme_id=` khác chủ phiên review | `session_id`, `expected_sme_id` | Không hiển thị dữ liệu, quay về hồ sơ đúng |
+| 404 | `SME_NOT_FOUND` | `sme_id` không có trong dataset | `sme_id` | Báo mã không tồn tại |
+| 404 | `PRODUCT_NOT_FOUND` | `ma_san_pham` không có trong catalogue | `ma_san_pham` | Chọn sản phẩm khác |
+| 404 | `CONSENT_NOT_FOUND` | Thu hồi `consent_id` không thuộc hồ sơ | — | Tải lại danh sách consent |
+| 409 | `REVIEW_WORKFLOW_ERROR` | Sai trạng thái, không tìm thấy phiên, xuất bản revision chưa duyệt, ghi chú chứa ngôn từ ngụ ý phê duyệt | — | Tải lại phiên, hiển thị `detail` |
+| 422 | — | Sai kiểu/giới hạn (ví dụ `delay_days` ngoài 1–28), hóa đơn ngoài hồ sơ, đòn bẩy trùng nguồn | `detail` | Sửa đầu vào |
+| 503 | `DATASET_CONFIG_ERROR` | `H4B_DATA_DB` thiếu/không đọc được | — | Kiểm tra cấu hình |
+
+---
+
+## 4. Danh mục endpoint
+
+| # | Method | Path | Scope | Mô tả | BRD |
+|---|---|---|---|---|---|
+| 1 | GET | `/health` | — | Kiểm tra dataset | NFR |
+| 2 | POST | `/api/v1/consent` | — | Ghi consent, trả `consent_token` | BR-12 |
+| 3 | GET | `/api/v1/consent/{sme_id}/status` | — | Consent có hiệu lực | BR-12, UC-06 |
+| 4 | GET | `/api/v1/consent/{sme_id}` | — | Lịch sử consent | BR-12 |
+| 5 | POST | `/api/v1/consent/{sme_id}/revoke` | — | Thu hồi toàn bộ consent của hồ sơ | BR-12 |
+| 6 | POST | `/api/v1/consent/{sme_id}/{consent_id}/revoke` | — | Thu hồi một consent | BR-12 |
+| 7 | GET | `/api/v1/mocks/cic/{sme_id}` | cic | CIC giả lập | §6.4 |
+| 8 | GET | `/api/v1/mocks/core-banking/{sme_id}` | core_banking | Core Banking giả lập | §6.4 |
+| 9 | GET | `/api/v1/mocks/e-invoice/{sme_id}` | e_invoice | e-Invoice/AR/AP giả lập | §6.4 |
+| 10 | GET | `/api/v1/eligibility/{sme_id}` | cic | Appendix A cho cả catalogue | BR-05 |
+| 11 | GET | `/api/v1/eligibility/{sme_id}/{ma_san_pham}` | cic | Appendix A cho một sản phẩm | BR-05 |
+| 12 | GET | `/api/v1/credit-file/{sme_id}/{ma_san_pham}` | cic | Checklist hồ sơ | BR-11 |
+| 13 | GET | `/api/v1/cashflow/forecast/{sme_id}` | core_banking | Dự báo 26 tuần + nhánh quyết định | BR-01, BR-02 |
+| 14 | GET | `/api/v1/cashflow/analyze/{sme_id}` | 3 scope | Phân tích đầy đủ + xếp hạng phương án | BR-02, BR-05, BR-08, BR-09 |
+| 15 | GET | `/api/v1/cashflow/evaluate/{sme_id}` | 3 scope | Alias của analyze | — |
+| 16 | GET | `/api/v1/diagnosis/{sme_id}` | core_banking + e_invoice | Chẩn đoán P01–P16 + đòn bẩy | BR-03 |
+| 17 | POST | `/api/v1/diagnosis/{sme_id}/optimize` | core_banking + e_invoice | Mô phỏng phi tín dụng | BR-04 |
+| 18 | POST | `/api/v1/stress-test/{sme_id}` | 3 scope | Stress-test một khoản thu | BR-06, BR-07 |
+| 19 | POST | `/api/v1/stress-test/{sme_id}/presets` | 3 scope | Preset +7/+14/+28 ngày | BR-06 |
+| 20 | GET | `/api/v1/advisory/status` | — | Đã cấu hình LLM chưa | NFR-04 |
+| 21 | POST | `/api/v1/advisory/{sme_id}/chat` | 3 scope | Chat với trợ lý AI | BR-07, UC-03 |
+| 22 | GET | `/api/v1/advisory/{sme_id}/suggested-scenarios` | 3 scope | 3 kịch bản gợi ý | UC-03 |
+| 23 | GET | `/api/v1/advisory/{sme_id}/traces` | 3 scope | Lịch sử trace AI (đã che PII) | NFR-02 |
+| 24 | POST | `/api/v1/review/sessions` | 3 scope | Tạo phiên review | BR-10 |
+| 25 | GET | `/api/v1/review/sessions?sme_id=` | 3 scope | Danh sách phiên của hồ sơ | BR-10 |
+| 26 | GET | `/api/v1/review/sessions/{session_id}` | 3 scope | Chi tiết phiên | BR-10 |
+| 27 | POST | `.../{session_id}/submit` | 3 scope | draft/returned → in_review | BR-10 |
+| 28 | POST | `.../{session_id}/edit` | 3 scope | Sửa số tiền/sản phẩm → revision mới | BR-10 |
+| 29 | POST | `.../{session_id}/scenario` | 3 scope | Đổi kịch bản → revision mới | BR-10 |
+| 30 | POST | `.../{session_id}/return` | 3 scope | in_review → returned | BR-10 |
+| 31 | POST | `.../{session_id}/approve` | 3 scope | in_review → approved | BR-10 |
+| 32 | POST | `.../{session_id}/publish` | 3 scope | approved → published | BR-10 |
+| 33 | GET | `.../{session_id}/customer-advisory` | 3 scope | Bản tư vấn gửi khách hàng | BR-10, BR-12 |
+
+---
+
+## 5. System & Consent
+
+### 5.1 `GET /health`
+
+Response `200` (hoặc `503` với `status: "degraded"` khi thiếu bảng):
+
+```json
+{"status": "ok", "as_of_date": "2026-12-03", "disclaimer": "…", "db_filename": "working_capital.sqlite",
+ "missing_tables": [], "table_counts": {"working_capital_cases": 1350, "bank_transactions": 207902, "…": 0}}
+```
+
+### 5.2 `POST /api/v1/consent` → `201 ConsentGrantOut`
+
+| Trường | Kiểu | Bắt buộc | Ràng buộc / mặc định |
 |---|---|---|---|
-| GET | `/api/v1/mocks/cic/{sme_id}` | `cic` | Báo cáo CIC giả lập (nhóm nợ, quá hạn, hạn mức) |
-| GET | `/api/v1/mocks/core-banking/{sme_id}?recent_limit=20` | `core_banking` | Tài khoản VND/USD (tách bạch), đối soát sao kê, giao dịch |
-| GET | `/api/v1/mocks/e-invoice/{sme_id}?top_n=10` | `e_invoice` | AR/AP, hóa đơn điện tử, công nợ quá hạn |
+| `sme_id` | string | ✓ | 1–32 ký tự |
+| `scopes` | string[] | | mặc định cả 3 scope; không được rỗng |
+| `granted_by` | string | | 1–100, mặc định `chu_doanh_nghiep` (che PII) |
+| `channel` | string | | 1–64, mặc định `sandbox_ui` |
+| `note` | string | | ≤ 500 (che PII) |
 
-## 3. Khối 3 — Eligibility & Credit file
+```bash
+curl -X POST $BASE/api/v1/consent -H "Content-Type: application/json" \
+  -d '{"sme_id":"SME0009","scopes":["cic","core_banking","e_invoice"],"granted_by":"chu_doanh_nghiep","channel":"sandbox_ui"}'
+```
 
-| Method | Path | Consent | Mô tả |
-|---|---|---|---|
-| GET | `/api/v1/eligibility/{sme_id}` | `cic` | Đánh giá 10 điều kiện Appendix A cho toàn catalogue |
-| GET | `/api/v1/eligibility/{sme_id}/{ma_san_pham}` | `cic` | Đánh giá một cặp (SME, sản phẩm) |
-| GET | `/api/v1/credit-file/{sme_id}/{ma_san_pham}` | `cic` | Checklist giấy tờ thiếu/đủ từ `credit_file_items` (BR-11) |
+```json
+{
+  "consent_id": "CNS-SME0009-EE2B65DADC1B43FEA2EA2797AFAEA5A3",
+  "sme_id": "SME0009",
+  "scopes": ["cic", "core_banking", "e_invoice"],
+  "granted_by": "chu_doanh_nghiep",
+  "channel": "sandbox_ui",
+  "granted_at_utc": "2026-12-20T08:04:51.303992+00:00",
+  "revoked": false,
+  "note": "",
+  "consent_token": "eNotjsEKwjAMht8l…nmkgzYGqqSu3jwLfPew0gWi_y0--HkfqilnVjEfCWQk",
+  "consent_token_expires_in": 43200,
+  "consent_token_header": "X-H4B-Consent"
+}
+```
 
-## 4. Khối 1 — Cashflow & Diagnosis
+Các ví dụ sau giả định `TOKEN` là giá trị `consent_token` và mọi request gửi `-H "X-H4B-Consent: $TOKEN"`.
 
-| Method | Path | Consent | Mô tả |
-|---|---|---|---|
-| GET | `/api/v1/cashflow/forecast/{sme_id}` | `core_banking` | B(0)→B(26), Safety Buffer, Factual Deficit, funding need 13w/26w, `buffer_breach_weeks`, `decision_branch` (BR-02 Decision Banner) |
-| GET | `/api/v1/cashflow/analyze/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Phân tích đầy đủ: quyết định, xếp hạng phương án, VPBank alternative, nguồn trả nợ, `decision_branch`, `structural_gate`, `data_controls`, `checklist` tách bank/customer |
-| GET | `/api/v1/cashflow/evaluate/{sme_id}` | như trên | Alias của analyze, kèm `invoice_id`+`delay_days` tuỳ chọn |
-| GET | `/api/v1/diagnosis/{sme_id}` | `core_banking`+`e_invoice` | Chẩn đoán nguyên nhân (BR-03) + nhãn chuẩn `pain_codes` P01–P16, `payroll_urgency`, `anchor_buyers` + đề xuất đòn bẩy phi tín dụng |
-| POST | `/api/v1/diagnosis/{sme_id}/optimize` | `core_banking`+`e_invoice` | Mô phỏng đòn bẩy: `{levers: [{lever, invoice_ids?, discount_pct?, bill_ids?, extra_days?, amount_vnd?}]}` → nhu cầu trước/sau (BR-04) |
+### 5.3 `GET /api/v1/consent/{sme_id}/status`
 
-Mỗi hóa đơn hoặc khoản phải trả chỉ được áp dụng một lần. Nguồn trùng, quá hạn với đòn bẩy
-giãn nợ, hoặc không đối chiếu được với dòng tiền gốc trả `422`. API trả `delta_vnd` bằng nhu cầu
-sau trừ nhu cầu trước và `payables_after_horizon` cho khoản còn phải trả sau tuần 26.
+```json
+{"sme_id": "SME0009", "granted_scopes": ["cic", "core_banking", "e_invoice"], "missing_scopes": [],
+ "all_granted": true, "any_revoked": false, "consent_mode": "token"}
+```
 
-Quyết định (`decision`): `no_action`, `monitor_buffer`, `conditional_financing`, `defer_and_restructure`, `partial_financing` (45–70% coverage, phần thiếu vốn chủ), `no_feasible_credit` (<45% hoặc không có sản phẩm đủ điều kiện), `do_not_borrow_structural`.
+UI dùng endpoint này khi mở hồ sơ và trước khi bỏ qua bước xác nhận quyền.
 
-`decision_branch` (BR-02, §8.2): nhánh `1` (không cần vốn), `2` (lỗ hổng trễ tuần 14–26), `3` (lỗ hổng ngắn hạn, kỳ hạn 45–180 ngày; `monitoring_only=true` khi chỉ thủng buffer), `4a` (kéo dài + lỗ cơ cấu), `4b` (kéo dài + có lãi, kỳ hạn 270–365 ngày; `subgroup` = `recover_slowly`/`dip_deeper`).
+### 5.4 `GET /api/v1/consent/{sme_id}` → `ConsentRecord[]`
 
-`structural_gate` (§8.2): `gate_met` (biên gộp + nhu cầu > 1 tháng opex), `ebitda_corroborates` (EBITDA âm ≥ 6/12 tháng); mâu thuẫn → `rm_review_required=true`.
+Danh sách theo thời gian cấp: `consent_id, sme_id, scopes, granted_by, channel, granted_at_utc, revoked, note`. Trong chế độ `token`, gồm token đang gửi kèm và các dấu thu hồi.
 
-`data_controls` (§8.6): số tài khoản USD loại trừ, đối soát VND theo bộ lọc (`VND`/`thanh_cong`/trước 2026-12-03), bút toán `rut_von_chu` (balancing), ngày chi trọng yếu/thu vụ thiếu, AR/AP quá hạn.
+### 5.5 `POST /api/v1/consent/{sme_id}/revoke`
 
-`checklist` (BR-11): từng giấy tờ gắn `source` = `bank_retrieved` (`sao_ke`, `uy_quyen_cic`) / `customer_supplied` (`dk_kd`, `dk_hkd`, `to_khai_thue`, `bctc`) / `unknown` + cờ `missing`.
+Thu hồi mọi consent đang hiệu lực của hồ sơ (gồm consent trong token gửi kèm). Response `{"revoked_count": 1}`. Sau đó mọi bước duyệt/xuất bản trả `403 CONSENT_REQUIRED`.
 
-Điều kiện dataset bổ sung ngoài Appendix A: **D11** số tiền định lượng ≥ 50.000.000 VND; **D12** two-tier (§8.5): phương án vô điều kiện (ready) yêu cầu `days_used ≤ kỳ hạn catalogue`; ứng viên có điều kiện vượt 1,25× kỳ hạn bị trừ 25 điểm, vượt 1,5× bị loại (`beyond_catalogue_tenor=true` → không ready). Sản phẩm hạn mức/thấu chi/vay theo dòng tiền đo `days_used` tới tuần số dư tự phục hồi đủ buffer; `P-VPB-OD-HDDT` trả theo hóa đơn định danh. `coverage_band`: `shortlist` (≥70%), `partial` (45–70%), `insufficient` (<45%).
+### 5.6 `POST /api/v1/consent/{sme_id}/{consent_id}/revoke`
 
-Điểm `score` 0–100 theo `recommendation-logic.md`: bình thường 34% đáp ứng + 36% chi phí + 16% kịp tiến độ + 14% kỳ hạn; khẩn cấp (ngày chi ≤ 4 ngày và không tự xoay được) 30/16/40/14.
+Response `{"revoked": true, "sme_id": "SME0009", "consent_id": "CNS-…"}`. Không tìm thấy `consent_id` của hồ sơ → `404 CONSENT_NOT_FOUND`.
 
-## 5. Khối 2 — Stress-test (T-08, T-10)
+---
 
-| Method | Path | Consent | Mô tả |
-|---|---|---|---|
-| POST | `/api/v1/stress-test/{sme_id}` | `core_banking`+`cic`+`e_invoice` | Body `{invoice_id, delay_days 1-28}` → tính lại 26 tuần một lần, trả về so sánh trước/sau (`comparison`: đáy số dư, tuần âm đầu, nhu cầu vốn 13w/26w, nguồn trả), `repayment_broken`, `risk_increased`, `mapping_status` (`verified` / `horizon_exceeded` khi khoản thu dịch chuyển vượt tuần 26 — kịch bản unverified), danh sách `affected_repayment_sources`, phương án phi tín dụng ưu tiên (`non_credit_alternatives` khi `risk_increased=True`), và đề xuất tự điều chỉnh (`giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen`) |
-| POST | `/api/v1/stress-test/{sme_id}/presets?invoice_id=` | `core_banking`+`cic`+`e_invoice` | Chạy 3 preset mặc định +7/+14/+28 ngày (§8.4) trên một hóa đơn (mặc định khoản lớn nhất trong `stress_candidates`) → `results[]` theo thứ tự preset |
+## 6. Hệ thống ngoài giả lập (mock)
 
-`repayment_status` phân biệt phương án gốc đáp ứng theo tuần (`safe`), mất khả năng đáp ứng
-(`broken`), thiếu phương án gốc (`no_baseline_plan`), vượt dữ liệu (`insufficient_evidence`)
-và hồ sơ không khuyến nghị vay (`not_applicable`). Khi khoản thu vượt tuần 26, engine trả
-`insufficient_evidence` và không trả phương án `ready`. Khi phương án gốc không còn đáp ứng,
-`retest_attempts` ghi tối đa ba phương án đã kiểm tra trên dòng tiền sau stress, kèm nguồn trả.
+Ba endpoint mô phỏng dữ liệu sẽ lấy từ hệ thống bên thứ ba thật (mục 13). Response luôn có `consent_id` đã dùng để truy cập.
 
-## 6. Advisory chat (AI điều phối kịch bản rủi ro — T-10)
-
-| Method | Path | Consent | Mô tả |
-|---|---|---|---|
-| POST | `/api/v1/advisory/{sme_id}/chat` | `core_banking`+`cic`+`e_invoice` | Body `{message}`. Mask PII trên cả `CONTEXT` lẫn `message`, dùng LLM (nếu cấu hình) hoặc fallback deterministic parse sang `stress_test` (`invoice_id` thuộc `stress_candidates`, `delay_days` 1–28) / `explain` / `optimize` / `unknown`. Lưu trace vào `ai_scenario_traces` (`H4B_APP_DB`); khi timeout hoặc lỗi LLM trả thêm `timed_out=True` + `manual_fallback` để thao tác tay; mã ngoài hồ sơ hoặc ngày ngoài 1–28 trả `422`. Output lọc ngôn từ cấm + `disclaimer`. |
-| GET | `/api/v1/advisory/{sme_id}/suggested-scenarios` | `core_banking`+`cic`+`e_invoice` | Trả về tối đa 3 kịch bản gợi ý 1-click dựa trên `stress_candidates` và nguồn trả nợ chính của hồ sơ. |
-| GET | `/api/v1/advisory/{sme_id}/traces?limit=20` | `core_banking`+`cic`+`e_invoice` | Liệt kê lịch sử dấu vết AI (`ScenarioTraceOut`, đã che PII) lọc cứng theo `sme_id`. |
-
-Chat nhận thêm `context` tùy chọn gồm `sme_id`, `invoice_id` và `delay_days`. Backend xác minh
-hồ sơ, hóa đơn và consent trước khi dùng. Khi thiếu thông tin, `action=clarify` trả
-`clarification` để RM chọn hóa đơn hoặc số ngày. `tool_runs` ghi các bước thực sự đã chạy.
-Với tham số phi tín dụng đầy đủ, `optimization` trả kết quả từ cùng engine của màn Phân tích.
-
-## 7. RM Review & Approve (BR-10, T-45)
-
-State machine: `draft → in_review → approved → published`, nhánh `in_review → returned → (submit lại)`. Cả `edit` lẫn `scenario_change` (đổi kịch bản stress-test) đều tạo revision mới, xóa cờ `approved_revision` và đưa phiên về `draft` (kể cả khi đã `approved` hoặc `published`), bắt buộc duyệt lại trước khi xuất bản tư vấn khách hàng.
-
-Guardrails bổ sung:
-- `note` và `reason` của RM được che định danh cá nhân. Cụm từ ngụ ý phê duyệt bị chặn với `409 REVIEW_WORKFLOW_ERROR`.
-- Các thao tác đọc, chỉnh sửa, duyệt và xuất phiên Review đều kiểm tra đủ ba scope consent.
-- Khi RM thay đổi số tiền, bản xuất giữ giá trị đã chỉnh sửa để tham khảo và bỏ chi phí cũ. Số tiền mới cần kiểm tra lại trước khi xếp `ready`.
-- Truyền `?sme_id=...` để kiểm tra ràng buộc chủ sở hữu phiên (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
-
-| Method | Path | Mô tả |
+| Endpoint | Query | Trường chính |
 |---|---|---|
-| POST | `/api/v1/review/sessions` | `{sme_id, created_by, invoice_id?, delay_days?}` → snapshot analysis (kèm kịch bản nếu có) vào revision 1 (`draft`). Consent đủ 3 scope |
-| GET | `/api/v1/review/sessions?sme_id={sme_id}` | Liệt kê phiên review của riêng một `sme_id` với đủ ba scope consent |
-| GET | `/api/v1/review/sessions/{session_id}?sme_id={sme_id?}` | Trạng thái + revisions + `approved_revision` + audit trail |
-| POST | `.../submit?sme_id={sme_id?}` | draft/returned → in_review |
-| POST | `.../edit?sme_id={sme_id?}` | `{actor, note, amount_vnd?, ma_san_pham?}` → revision mới, reset về `draft` |
-| POST | `.../scenario?sme_id={sme_id?}` | `{actor, invoice_id?, delay_days?, reason?}` → tính lại `analyze`, tạo revision mới, reset về `draft` |
-| POST | `.../return?sme_id={sme_id?}` | in_review → returned (bắt buộc `reason`) |
-| POST | `.../approve?sme_id={sme_id?}` | in_review → approved (kiểm tra lại đủ 3 consent, gán `approved_revision`) |
-| POST | `.../publish?sme_id={sme_id?}` | approved → published (chỉ revision đã duyệt mới xuất bản) |
-| GET | `.../customer-advisory?sme_id={sme_id?}` | Xuất bản tư vấn khách hàng (`CustomerAdvisoryOut`: quyết định, sản phẩm + overrides đã duyệt, nguồn trả nợ, VPBank alternative, checklist thiếu/đủ, disclaimer, provenance). **Chỉ cho phép khi `approved`/`published` và `approved_revision == current_revision`**, ngược lại trả `409` |
+| `GET /mocks/cic/{sme_id}` | — | `ma_so_thue_masked`, `loai_hinh`, `nhom_no_cic`, `no_qua_han`, `ngan_hang_chinh`, `du_no_hien_huu_vnd`, `han_muc_tong_vnd`, `han_muc_chua_dung_vnd`, `lai_suat_han_muc_hien_huu`, `loai_tsbd`, `gia_tri_tsbd_vnd`, `cic_authorization_doc_status`, `risk_flags[]` |
+| `GET /mocks/core-banking/{sme_id}` | `recent_limit` 0–100 (mặc định 20) | `total_available_vnd`, `vnd_accounts[]` (số TK che), `usd_accounts[]` (`excluded_from_vnd_forecast: true`), `reconciliation[]`, `all_vnd_reconciled`, `transaction_summary`, `existing_credit_limit` |
+| `GET /mocks/e-invoice/{sme_id}` | `top_n` 1–50 (mặc định 10) | `co_hoa_don_dien_tu`, `tax_declaration_doc_status`, `open_ar_count`, `total_open_ar_vnd`, `overdue_ar_*`, `open_ap_count`, `total_open_ap_vnd`, `overdue_ap_*`, `ngay_chi_trong_yeu`, `top_open_receivables[]`, `upcoming_payables[]` |
 
-Lưu trong SQLite ứng dụng riêng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`), tách biệt dataset read-only. Mọi hành động ghi `review_audit_log` (actor, action, reason, revision, thời điểm).
+Ví dụ CIC (rút gọn):
+
+```json
+{"is_mock": true, "consent_id": "CNS-SME0009-…", "sme_id": "SME0009", "ma_so_thue_masked": "SYN****009",
+ "nhom_no_cic": 1, "no_qua_han": false, "ngan_hang_chinh": "Vietcombank", "du_no_hien_huu_vnd": 5517712000,
+ "han_muc_tong_vnd": 5726341000, "han_muc_chua_dung_vnd": 208629000, "loai_tsbd": "hang_ton",
+ "gia_tri_tsbd_vnd": 15160000000, "risk_flags": [], "provenance": {"…": "…"}}
+```
+
+---
+
+## 7. Khối 3 — Eligibility & checklist
+
+### 7.1 `GET /api/v1/eligibility/{sme_id}?include_out_of_scope=false`
+
+Đánh giá 10 điều kiện Appendix A (A1–A10) cho catalogue trong phạm vi tư vấn (`thi_truong` = mọi nhà cung cấp, `chi_vpbank` = chỉ VPBank).
+
+Trường: `pham_vi_tu_van`, `loai_hinh`, `in_scope_total`, `eligible_count`, `ineligible_count`, `eligible_products[]`, `ineligible_products[]`, `out_of_scope_products[]` (khi `include_out_of_scope=true`), `vpbank_eligible_products[]`, `closest_vpbank_blocker`.
+
+### 7.2 `GET /api/v1/eligibility/{sme_id}/{ma_san_pham}` → `ProductEligibilityResult`
+
+```json
+{"sme_id": "SME0009", "ma_san_pham": "P-VPB-REV", "nha_cung_cap": "VPBank", "nhom": "vay_von_luu_dong",
+ "ten_san_pham": "Vay vốn lưu động tuần hoàn", "eligible": true, "first_rule_id": null,
+ "first_reason": "Đạt điều kiện hồ sơ", "all_violations": [], "funding_source_value_vnd": 15160000000,
+ "effective_cap_vnd": 8000000000}
+```
+
+`all_violations[]`: `{rule_id: "A1".."A10", reason}` theo thứ tự luật.
+
+### 7.3 `GET /api/v1/credit-file/{sme_id}/{ma_san_pham}` → `CreditFileChecklist`
+
+`missing_documents[]`, `available_documents[]` (từ `credit_file_items`). Checklist tách nguồn bank/customer nằm trong `analyze.checklist` (mục 8.2).
+
+---
+
+## 8. Khối 1 — Dòng tiền & chẩn đoán
+
+### 8.1 `GET /api/v1/cashflow/forecast/{sme_id}` → `CashflowForecast`
+
+| Trường | Ý nghĩa |
+|---|---|
+| `opening_balance_vnd` | Tiền khả dụng VND tuần 0 |
+| `weeks[]` | `{week 1–26, start, end, inflow_vnd, outflow_vnd, balance_vnd}` |
+| `lowest_balance_vnd`, `lowest_week`, `first_negative_week` | Đáy số dư và tuần âm đầu tiên |
+| `negative_week_gaps` | Các chuỗi tuần âm liên tiếp |
+| `safety_buffer_vnd` | Vùng đệm an toàn |
+| `factual_deficit_vnd` | Thiếu hụt thực tế (độ sâu đáy âm) |
+| `funding_need_13w_vnd`, `funding_need_26w_vnd` | Nhu cầu vốn có tính vùng đệm |
+| `buffer_breach_weeks`, `recovers_above_buffer_after_13w` | Tuần thủng vùng đệm; có phục hồi sau tuần 13 |
+| `decision_branch` | BR-02: `{branch, name, condition, action, tenor_guidance, tenor_band_days, monitoring_only, subgroup}` |
+
+```json
+{"sme_id": "SME0009", "opening_balance_vnd": 679344000,
+ "weeks": [{"week": 1, "start": "2026-12-03", "end": "2026-12-09", "inflow_vnd": 1195098000, "outflow_vnd": 960843000, "balance_vnd": 913599000}, "…"],
+ "lowest_balance_vnd": -4959512000, "lowest_week": 4, "first_negative_week": 4,
+ "safety_buffer_vnd": 345848000, "factual_deficit_vnd": 4959512000,
+ "funding_need_13w_vnd": 5306000000, "funding_need_26w_vnd": 5306000000,
+ "recovers_above_buffer_after_13w": false,
+ "decision_branch": {"branch": "4b", "name": "Kéo dài + có lãi", "tenor_band_days": [270, 365], "monitoring_only": false, "subgroup": "recover_slowly", "…": "…"}}
+```
+
+`decision_branch.branch`: `1` (không cần vốn), `2` (lỗ hổng trễ tuần 14–26), `3` (ngắn hạn, kỳ hạn 45–180 ngày; `monitoring_only=true` khi chỉ thủng vùng đệm), `4a` (kéo dài + lỗ cơ cấu), `4b` (kéo dài + có lãi, 270–365 ngày; `subgroup` = `recover_slowly` / `dip_deeper`).
+
+### 8.2 `GET /api/v1/cashflow/analyze/{sme_id}` → `CaseCashflowAnalysis`
+
+Query tùy chọn `invoice_id` + `delay_days` (1–28, phải đi cùng nhau) để phân tích dưới kịch bản chậm thu. `evaluate` là alias.
+
+| Trường | Ý nghĩa |
+|---|---|
+| `loai_hinh`, `pham_vi_tu_van` | Loại hình; phạm vi tư vấn (`thi_truong` / `chi_vpbank`) |
+| `decision` | Xem bảng dưới |
+| `total_ar_vnd`, `total_ap_vnd` | Tổng phải thu/phải trả đang mở |
+| `forecast` | `CashflowForecast` |
+| `gross_margin_delta_pct`, `monthly_operating_shortfall_vnd`, `negative_ebitda_months` | Chỉ báo lỗ cơ cấu |
+| `top_option`, `ranked_options[]`, `ineligible_options[]` | `ProductOptionEvaluation` (bảng dưới) |
+| `vpbank_alternative` | Phương án VPBank tốt nhất kèm `reason_gap` so với top |
+| `missing_credit_docs[]` | Giấy tờ thiếu |
+| `stress_candidates[]` | Nguồn thu có thể stress: `{record_id, kind, expected_date, amount_vnd}` |
+| `scenario` | Kịch bản đang áp dụng: `{invoice_id, delay_days, original_date, revised_date, horizon_exceeded}` |
+| `decision_branch`, `structural_gate`, `data_controls`, `checklist[]` | BR-02, §8.2, §8.6, BR-11 |
+
+`decision`: `no_action`, `monitor_buffer`, `conditional_financing`, `defer_and_restructure`, `partial_financing` (45–70% coverage, phần thiếu vốn chủ), `no_feasible_credit` (<45% hoặc không có sản phẩm đủ điều kiện), `do_not_borrow_structural`. Bản tư vấn khách hàng có thêm `insufficient_evidence`.
+
+`ProductOptionEvaluation` (rút gọn):
+
+```json
+{"ma_san_pham": "P-MB-WC", "nha_cung_cap": "MB", "ten_san_pham": "Vay vốn lưu động ngắn hạn có bảo đảm",
+ "eligible": true, "first_rule_id": null, "amount_vnd": 5306000000, "residual_deficit_vnd": 0,
+ "coverage_ratio": 1.0, "coverage_band": "shortlist", "earliest_disbursement_date": "2026-12-13",
+ "draw_date": "2026-12-25", "deadline_date": "2026-12-25", "timely": true, "tenor_days": 365,
+ "days_used": 124, "annual_rate": 0.1036, "estimated_cost_vnd": 229195941, "payoff_date": "2027-04-28",
+ "repayment_basis": "cashflow_recovery",
+ "repayment_sources": [{"record_id": "AR-SME0009-0054", "kind": "accounts_receivable", "expected_date": "2026-12-25", "amount_vnd": 1354269000}],
+ "ready": true, "score": 75, "reason_gap": "", "risk_note": "Cần xác minh lịch thu và chứng từ trước khi tư vấn",
+ "beyond_catalogue_tenor": false, "buffer_breach_after_payoff": false, "buffer_recovers_by_week26": true}
+```
+
+Quy tắc định cỡ & xếp hạng:
+
+- **D11**: số tiền định lượng ≥ 50.000.000 VND.
+- **D12 two-tier** (§8.5): `ready` yêu cầu `days_used ≤ tenor_days`; ứng viên có điều kiện vượt 1,25× kỳ hạn bị trừ 25 điểm, vượt 1,5× bị loại (`beyond_catalogue_tenor=true`).
+- Hạn mức/thấu chi/vay theo dòng tiền đo `days_used` tới tuần số dư tự phục hồi đủ vùng đệm; `P-VPB-OD-HDDT` trả theo hóa đơn định danh.
+- `coverage_band`: `shortlist` (≥70%), `partial` (45–70%), `insufficient` (<45%), `none`.
+- `score` 0–100 theo `recommendation-logic.md`: thường 34% đáp ứng + 36% chi phí + 16% kịp tiến độ + 14% kỳ hạn; khẩn cấp (ngày chi ≤ 4 ngày và không tự xoay được) 30/16/40/14. Thứ tự xếp hạng vẫn theo tiêu chí deterministic (ready → timely → residual → chi phí → tốc độ).
+
+`structural_gate`: `margin_condition_met`, `need_exceeds_opex`, `gate_met`, `ebitda_negative_months`, `ebitda_corroborates` (EBITDA âm ≥ 6/12 tháng), `conflict`, `rm_review_required`, `note`.
+
+`data_controls`: `usd_accounts_excluded`, `vnd_accounts_reconciled`, `vnd_accounts_unreconciled[]`, `rut_von_chu_entries`, `rut_von_chu_total_vnd`, `missing_critical_payment_date`, `missing_harvest_date`, `overdue_ar_count`, `overdue_ap_count`.
+
+`checklist[]`: `{ma_ho_so, ten_ho_so, trang_thai, source, missing}`; `source` = `bank_retrieved` (`sao_ke`, `uy_quyen_cic`) / `customer_supplied` (`dk_kd`, `dk_hkd`, `to_khai_thue`, `bctc`) / `unknown`.
+
+### 8.3 `GET /api/v1/diagnosis/{sme_id}` → `DiagnosisReport`
+
+`funding_need_13w_vnd`, `funding_need_26w_vnd`, `first_negative_week`, `safety_buffer_vnd`, `findings[]` (phát hiện engine kèm bằng chứng), `levers[]` (đòn bẩy phi tín dụng đề xuất), `pain_codes[]` (nhãn chuẩn P01–P16, quy tắc ở [`pain-code-rules.md`](pain-code-rules.md)), `payroll_urgency`, `anchor_buyers`.
+
+### 8.4 `POST /api/v1/diagnosis/{sme_id}/optimize` → `OptimizeResponse`
+
+Body `{"levers": [OptimizeLeverRequest, …]}`:
+
+| Trường | Kiểu | Áp dụng cho | Ràng buộc |
+|---|---|---|---|
+| `lever` | enum | — | `thu_som_cong_no`, `dan_no_ncc`, `von_chu` |
+| `invoice_ids` | string[] | `thu_som_cong_no` | thuộc hồ sơ, chưa dùng ở đòn bẩy khác |
+| `discount_pct` | number | `thu_som_cong_no` | 0–0,2 (mặc định 0,02) |
+| `bill_ids` | string[] | `dan_no_ncc` | khoản phải trả chưa quá hạn |
+| `extra_days` | int | `dan_no_ncc` | 1–90 (mặc định 14) |
+| `amount_vnd` | int | `von_chu` | ≥ 0 |
+
+```json
+// request
+{"levers": [{"lever": "von_chu", "amount_vnd": 500000000}]}
+// response (rút gọn)
+{"sme_id": "SME0009", "funding_need_before_26w_vnd": 5306000000, "funding_need_after_26w_vnd": 4806000000,
+ "reduction_vnd": 500000000, "delta_vnd": -500000000, "direction": "decreased",
+ "payables_after_horizon": [], "applied_levers": ["…"], "forecast_after": {"…": "…"}}
+```
+
+Mỗi hóa đơn/khoản phải trả chỉ dùng một lần. Nguồn trùng, khoản quá hạn với giãn nợ, hoặc không đối chiếu được với dòng tiền gốc → `422`. `delta_vnd` = nhu cầu sau − nhu cầu trước; `payables_after_horizon` liệt kê khoản còn phải trả sau tuần 26.
+
+---
+
+## 9. Khối 2 — Stress-test nguồn trả nợ (§8.4)
+
+### 9.1 `POST /api/v1/stress-test/{sme_id}` → `StressTestResponse`
+
+Body: `{"invoice_id": "AR-SME0009-0055", "delay_days": 14}` — `invoice_id` phải thuộc hồ sơ; `delay_days` 1–28.
+
+Engine tính lại 26 tuần **một lần** (trừ ở tuần cũ, cộng ở tuần mới đúng một lần), so sánh trước/sau và kiểm tra lại phương án gốc.
+
+| Trường | Ý nghĩa |
+|---|---|
+| `scenario` | `{invoice_id, delay_days, original_date, revised_date, base_lowest_balance_vnd, base_funding_need_vnd, horizon_exceeded}` |
+| `baseline_decision`, `stressed_decision` | Quyết định trước/sau |
+| `baseline_top`, `stressed_top` | Phương án dẫn đầu trước/sau |
+| `repayment_status` | `safe`, `broken`, `no_baseline_plan`, `insufficient_evidence` (khoản thu vượt tuần 26), `not_applicable` (không khuyến nghị vay) |
+| `repayment_broken`, `risk_increased` | Cờ tóm tắt |
+| `mapping_status` | `verified` / `horizon_exceeded` (kịch bản chưa xác minh, không trả phương án `ready`) |
+| `comparison` | `StressComparison`: đáy số dư, tuần âm đầu, nhu cầu 13w/26w, sản phẩm/số tiền top, tổng nguồn trả — mỗi chỉ tiêu có giá trị trước, sau và delta |
+| `baseline_repayment`, `original_under_stress`, `recalculated_repayment` | `RepaymentBreakdown` theo tuần trả: giải ngân, tất toán, số dư trước/sau trả, gốc, chi phí, số dư thấp nhất sau trả, vùng đệm, phần nhu cầu chưa được bù |
+| `affected_repayment_sources[]` | Nguồn trả bị ảnh hưởng |
+| `non_credit_alternatives[]` | Đòn bẩy phi tín dụng ưu tiên khi `risk_increased=true` |
+| `adjustments[]` | Đề xuất tự điều chỉnh: `giam_so_tien_vay`, `rut_ngan_ky_han`, `yeu_cau_dat_coc`, `khong_nen_vay`, `giu_nguyen` |
+| `retest_attempts[]` | Tối đa 3 phương án thử lại: `{product_id, amount_vnd, payoff_date, feasible, reason, repayment_source_ids}` |
+| `stressed_analysis` | `CaseCashflowAnalysis` dưới kịch bản |
+
+Ví dụ `comparison` (SME0009, `AR-SME0009-0055` +14 ngày):
+
+```json
+{"baseline_lowest_balance_vnd": -4959512000, "stressed_lowest_balance_vnd": -5688734000,
+ "lowest_balance_delta_vnd": -729222000, "baseline_funding_need_26w_vnd": 5306000000,
+ "stressed_funding_need_26w_vnd": 6035000000, "funding_need_26w_delta_vnd": 729000000,
+ "baseline_top_product": "P-MB-WC", "stressed_top_product": "P-MB-WC", "…": "…"}
+```
+
+`repayment_status: "broken"` ở ví dụ này: giữ khoản vay 5,306 tỷ sẽ thiếu 729 triệu; phương án tính lại 6,035 tỷ đạt kiểm tra theo tuần.
+
+### 9.2 `POST /api/v1/stress-test/{sme_id}/presets?invoice_id=`
+
+Chạy 3 preset +7/+14/+28 ngày trên một hóa đơn (mặc định khoản lớn nhất trong `stress_candidates`). Response `{sme_id, invoice_id, presets: [7, 14, 28], results: StressTestResponse[]}` theo thứ tự preset.
+
+---
+
+## 10. Trợ lý AI điều phối kịch bản
+
+### 10.1 `GET /api/v1/advisory/status`
+
+`{"llm_configured": false}`. `true` chỉ cho biết đã cấu hình; `llm_used: true` trong một câu trả lời mới xác nhận AI đã tham gia lượt đó.
+
+### 10.2 `POST /api/v1/advisory/{sme_id}/chat` → `AdvisoryChatResponse`
+
+Request:
+
+| Trường | Kiểu | Bắt buộc | Ràng buộc |
+|---|---|---|---|
+| `message` | string | ✓ | 1–2000 ký tự, được che PII trước khi gửi LLM/lưu trace |
+| `context` | object | | `{sme_id, invoice_id, delay_days?}` — kịch bản đang xem để hỏi tiếp (“nếu tăng lên 21 ngày”). Backend xác minh hồ sơ, hóa đơn, consent |
+
+```json
+{"message": "Nếu hóa đơn AR-SME0009-0055 chậm 14 ngày thì sao?",
+ "context": {"sme_id": "SME0009", "invoice_id": "AR-SME0009-0055", "delay_days": 7}}
+```
+
+Response:
+
+| Trường | Ý nghĩa |
+|---|---|
+| `action` | `stress_test`, `explain`, `optimize`, `clarify`, `unknown` |
+| `reply` | Diễn giải tiếng Việt; số liệu luôn lấy từ engine, đã lọc ngôn từ ngụ ý phê duyệt |
+| `llm_used`, `fallback_reason` | `fallback_reason`: `not_configured`, `timeout`, `provider_error`, `invalid_output`, `scenario_mismatch` |
+| `timed_out`, `manual_fallback` | Khi LLM quá `LLM_TIMEOUT_SECONDS` (mặc định 10s) hoặc lỗi: `{reason, endpoint, suggested_invoice_id, suggested_delay_days, candidate_invoice_ids}` để RM chạy tay |
+| `stress_result` | `StressTestResponse` khi `action=stress_test` |
+| `diagnosis`, `optimization` | Kết quả công cụ khi hỏi nguyên nhân / phi tín dụng |
+| `clarification` | Khi thiếu thông tin: `{invoice_id?, delay_days?, candidate_invoice_ids[]}` |
+| `tool_runs[]` | Công cụ đã chạy thật: `classify_request`, `cashflow_analysis`, `stress_test`, `diagnosis`, `non_credit_simulation`, `policy_lookup` |
+| `references[]` | Quy tắc nghiệp vụ được trích: `{id, title, excerpt, source}` |
+| `trace_id`, `trace_mode`, `trace_status` | Bản ghi trace trong `ai_scenario_traces` |
+
+Không cấu hình LLM: hệ thống phân loại câu hỏi theo quy tắc. Ví dụ câu được hiểu: “Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?”, “Nếu tăng lên 21 ngày thì sao?”, “Vì sao doanh nghiệp cần vay?”, “Phương án nào phù hợp nhất?”, “Làm sao giảm nhu cầu vay?”.
+
+Lỗi: hóa đơn ngoài hồ sơ hoặc `delay_days` ngoài 1–28 → `422`.
+
+### 10.3 `GET /api/v1/advisory/{sme_id}/suggested-scenarios`
+
+Tối đa 3 kịch bản 1-click:
+
+```json
+[{"label": "Nguồn chính chậm 14 ngày (AR-SME0009-0055)", "prompt": "Nếu hóa đơn AR-SME0009-0055 về chậm 14 ngày thì sao?",
+  "invoice_id": "AR-SME0009-0055", "delay_days": 14, "amount_vnd": 729222000, "expected_date": "2026-12-26"}]
+```
+
+### 10.4 `GET /api/v1/advisory/{sme_id}/traces?limit=20`
+
+`limit` 1–100. `ScenarioTraceOut[]`: `trace_id, sme_id, question_masked, mode, status, model_name, action, parsed_invoice_id, parsed_delay_days, repayment_broken, risk_increased, error_detail, latency_ms, created_at`. Lọc cứng theo `sme_id`.
+
+---
+
+## 11. RM Review & Approve (BR-10)
+
+### 11.1 State machine
+
+```
+draft ──submit──▶ in_review ──approve──▶ approved ──publish──▶ published
+  ▲                  │
+  │               return (bắt buộc reason)
+  │                  ▼
+  └──── submit ── returned
+edit / scenario (từ draft, returned, approved, published) ──▶ revision mới, trạng thái draft, xóa approved_revision
+```
+
+- `customer-advisory` chỉ mở khi trạng thái `approved`/`published` **và** `approved_revision == current_revision`; ngược lại `409`.
+- `note`, `reason` được che PII; cụm từ ngụ ý phê duyệt khoản vay bị chặn (`409`).
+- Mọi thao tác kiểm tra đủ 3 scope consent; truyền `?sme_id=` để kiểm tra chủ phiên (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
+- Mọi hành động ghi `review_audit_log` (actor, action, reason, revision, thời điểm).
+
+### 11.2 Request
+
+| Endpoint | Body |
+|---|---|
+| `POST /review/sessions` | `{sme_id*, created_by* (1–100), invoice_id?, delay_days? (1–28)}` — `invoice_id` và `delay_days` phải đi cùng nhau |
+| `submit`, `approve`, `publish`, `return` | `{actor* (1–100), reason}` — `return` bắt buộc `reason` |
+| `edit` | `{actor*, note, amount_vnd? (≥0), ma_san_pham?}` |
+| `scenario` | `{actor*, invoice_id?, delay_days? (1–28), reason}` — bỏ trống cả hai để về kịch bản cơ sở |
+
+### 11.3 `ReviewSessionOut`
+
+```json
+{
+  "session_id": "RS-03519df42f", "sme_id": "SME0009", "status": "draft",
+  "current_revision": 1, "approved_revision": null, "published_revision": null,
+  "created_by": "rm_demo", "created_at": "2026-12-20T08:05:07+00:00",
+  "revisions": [{"revision_id": "RV-fcf6e78761", "revision_no": 1, "note": "", "overrides": {}, "created_by": "rm_demo", "created_at": "…"}],
+  "audit_trail": [{"actor": "rm_demo", "action": "create", "reason": "", "revision_no": 1, "created_at": "…"}],
+  "current_payload": {"analysis": {"…": "CaseCashflowAnalysis"}, "overrides": {}, "scenario": {"invoice_id": "AR-SME0009-0055", "delay_days": 14}},
+  "state_token": "eNp9TzuPwjAM_i9e…qBw80IDb8Y"
+}
+```
+
+### 11.4 `GET .../customer-advisory` → `CustomerAdvisoryOut`
+
+`session_id, sme_id, status, exported_revision_no, revision_id, approved_by, approved_at, published_by, published_at, decision, funding_need_13w_vnd, funding_need_26w_vnd, factual_deficit_vnd, safety_buffer_vnd, recommended_product, repayment_sources[], vpbank_alternative, scenario_applied, rm_note, missing_documents[], available_documents[], provenance`.
+
+Khi RM đổi số tiền, bản xuất giữ số tiền RM nhập (`original_amount_vnd` là số engine), bỏ chi phí cũ và `ready=false` cho tới khi kiểm tra lại.
+
+---
+
+## 12. Luồng gọi chuẩn
+
+```
+RM UI                         API                                   Ghi chú
+  │ POST /consent ───────────▶ 201 {consent_token}                   lưu token (sessionStorage)
+  │ GET  /consent/{id}/status ▶ all_granted                          [X-H4B-Consent]
+  │ GET  /diagnosis/{id} ─────▶ P01–P16, levers                      [X-H4B-Consent]
+  │ POST /diagnosis/{id}/optimize ▶ nhu cầu trước/sau
+  │ GET  /cashflow/forecast/{id} ▶ 26 tuần + decision_branch
+  │ GET  /cashflow/analyze/{id} ─▶ decision, ranked_options, checklist
+  │ POST /advisory/{id}/chat ──▶ action=stress_test, stress_result    hoặc POST /stress-test/{id}
+  │ POST /review/sessions ─────▶ 201 {session_id, state_token}       lưu state_token
+  │ POST .../submit|approve|publish ▶ [X-H4B-Consent, X-H4B-Review-State]
+  │ GET  .../customer-advisory ▶ bản tư vấn đã duyệt
+  │ 403 CONSENT_REQUIRED bất kỳ lúc nào ─▶ xóa token, hỏi RM xác nhận lại, chạy lại bước hiện tại
+```
+
+```bash
+BASE=http://127.0.0.1:8000
+TOKEN=$(curl -s -X POST $BASE/api/v1/consent -H "Content-Type: application/json" \
+  -d '{"sme_id":"SME0009"}' | python -c "import json,sys;print(json.load(sys.stdin)['consent_token'])")
+curl -H "X-H4B-Consent: $TOKEN" $BASE/api/v1/cashflow/forecast/SME0009
+curl -X POST -H "X-H4B-Consent: $TOKEN" -H "Content-Type: application/json" \
+  $BASE/api/v1/stress-test/SME0009 -d '{"invoice_id":"AR-SME0009-0055","delay_days":14}'
+```
+
+---
+
+## 13. API gọi bên thứ ba (outbound) — **sẽ bổ sung**
+
+MVP chỉ gọi một dịch vụ bên ngoài là LLM (tùy chọn). CIC, Core Banking và e-Invoice đang được thay bằng mock ở mục 6 với cùng hợp đồng dữ liệu. Bảng dưới là khung để nhóm điền khi chốt đối tác và tài liệu kỹ thuật.
+
+| # | Hệ thống | Mục đích | Trạng thái MVP | Endpoint nội bộ thay thế |
+|---|---|---|---|---|
+| E1 | CIC (Trung tâm Thông tin tín dụng NHNN) | Nhóm nợ, dư nợ, hạn mức | Mock | `GET /api/v1/mocks/cic/{sme_id}` |
+| E2 | Core Banking VPBank | Tài khoản, sao kê, hạn mức hiện hữu | Mock | `GET /api/v1/mocks/core-banking/{sme_id}` |
+| E3 | Nhà cung cấp hóa đơn điện tử / cổng Tổng cục Thuế | Hóa đơn, AR/AP, tờ khai | Mock | `GET /api/v1/mocks/e-invoice/{sme_id}` |
+| E4 | LLM provider (OpenAI-compatible / Anthropic) | Hiểu câu hỏi RM, diễn giải | Đang dùng khi có `LLM_API_KEY` | `POST /api/v1/advisory/{sme_id}/chat` |
+| E5 | SSO/IAM ngân hàng (OIDC) | Định danh RM, phân quyền | Chưa có | — |
+| E6 | Ký số consent / eKYC | Consent hợp đồng (§8.7) | Chưa có | `POST /api/v1/consent` |
+
+Khung mô tả cho mỗi API bên thứ ba (điền sau):
+
+| Mục | Nội dung |
+|---|---|
+| Nhà cung cấp & môi trường | _TBD_ (sandbox / production URL) |
+| Xác thực | _TBD_ (mTLS, OAuth2 client credentials, API key…) |
+| Endpoint & method | _TBD_ |
+| Request mapping | _TBD_ (trường nội bộ → trường đối tác, ví dụ `sme_id` → mã số thuế đã ủy quyền) |
+| Response mapping | _TBD_ (về đúng schema mock hiện tại để không đổi frontend) |
+| Consent/pháp lý | _TBD_ (scope tương ứng, căn cứ Thông tư 39/2016/TT-NHNN, Nghị định 13/2023/NĐ-CP) |
+| Timeout, retry, circuit breaker | _TBD_ |
+| Lỗi & fallback | _TBD_ (ánh xạ về `503`/`DATASET_CONFIG_ERROR` hoặc mã mới) |
+| Log & PII | _TBD_ (che trước khi log, theo mục 2.6) |
+| SLA / rate limit | _TBD_ |
+
+---
+
+## 14. Cấu hình liên quan đến API
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `H4B_DATA_DB` | — (Vercel: dataset đóng gói) | Dataset SQLite read-only |
+| `H4B_APP_DB` | `./h4b_app.sqlite` (Vercel: `/tmp/h4b_app.sqlite`) | Consent, review, trace |
+| `H4B_CONSENT_MODE` | `store` (Vercel: `token`) | Mục 2.2 |
+| `H4B_STATE_SECRET` | khóa sandbox | Khóa ký token. **Đặt trên Vercel** (Project → Settings → Environment Variables) |
+| `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS` | trống / `10` | Bật trợ lý AI (mục 10) |
+
+---
+
+## 15. Kiểm thử hợp đồng
+
+- `pytest` — unit + API, gồm `tests/test_stateless_instances.py` (consent/review qua 2 instance), `tests/test_openapi_contract.py` (OpenAPI không lệch code).
+- `cd frontend && npm run test:e2e:serverless` — Playwright chạy 6 màn hình trên 2 backend có DB riêng sau proxy luân phiên (giả lập Vercel).

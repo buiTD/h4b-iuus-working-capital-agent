@@ -1,0 +1,80 @@
+import { Page } from "@playwright/test";
+import { expect, expectNoConsentError, goStep, openCaseWithConsent, test } from "./fixtures";
+
+/**
+ * 5 tình huống demo theo BRD (mục 7 README): mỗi hồ sơ chạy đủ luồng
+ * consent → chẩn đoán → dự báo → so sánh phương án → stress-test.
+ */
+const CASES = [
+  { sme: "SME0009", decision: "Tài trợ có điều kiện", top: "P-MB-WC", note: "thi_truong, nhánh 4b" },
+  { sme: "SME1091", decision: "Tài trợ có điều kiện", top: "P-VPB-FACT", note: "chi_vpbank, nhánh 3" },
+  { sme: "SME0007", decision: "Không nên vay (lỗ cơ cấu)", top: null, note: "lỗ cơ cấu, nhánh 4a" },
+  { sme: "SME1305", decision: "Hoãn vay, tái cấu trúc dòng tiền", top: null, note: "hộ kinh doanh, nhánh 4b" },
+  { sme: "SME1339", decision: "Tài trợ có điều kiện", top: "P-VPB-OD-HDDT", note: "hộ kinh doanh thiếu BCTC" },
+] as const;
+
+async function evaluateOptions(page: Page) {
+  await goStep(page, "So sánh phương án");
+  const evaluate = page.getByRole("button", { name: "Đánh giá sản phẩm" });
+  if (await evaluate.isVisible().catch(() => false)) await evaluate.click();
+  await expect(page.getByRole("heading", { name: "Bảng xếp hạng phương án" }).or(page.getByText("Sản phẩm bị loại")).first()).toBeVisible();
+}
+
+for (const item of CASES) {
+  test(`${item.sme} (${item.note}): luồng đầy đủ khớp BRD`, async ({ page }) => {
+    await openCaseWithConsent(page, item.sme);
+
+    // Bước 2: chẩn đoán P01–P16
+    await expect(page.getByRole("heading", { name: "Nguyên nhân và bằng chứng" })).toBeVisible();
+    await expect(page.locator(".evidence-tile").first()).toBeVisible();
+
+    // Bước 3: dự báo 26 tuần
+    await goStep(page, "Dự báo dòng tiền");
+    await expect(page.getByRole("heading", { name: "Số dư tiền mặt theo tuần" })).toBeVisible();
+
+    // Bước 4: quyết định + phương án dẫn đầu
+    await evaluateOptions(page);
+    await expect(page.getByText(item.decision).first()).toBeVisible();
+    if (item.top) await expect(page.getByText(item.top).first()).toBeVisible();
+
+    // Bước 5: stress-test preset chạy được trên nguồn trả
+    await goStep(page, "Stress-test");
+    await page.getByRole("button", { name: "+14 ngày", exact: true }).click();
+    await expect(page.getByRole("button", { name: /Chuyển duyệt kịch bản \+14 ngày/ })).toBeVisible();
+    await expectNoConsentError(page);
+  });
+}
+
+test("SME0009: stress qua trợ lý → RM duyệt → xuất bản tư vấn, sửa sau khi gửi phải duyệt lại", async ({ page }) => {
+  await openCaseWithConsent(page, "SME0009");
+  await goStep(page, "Stress-test");
+  const panel = page.getByRole("complementary", { name: "Trợ lý Stress-test" });
+  await panel.getByRole("button", { name: "Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?" }).click();
+  await panel.getByRole("button", { name: "Áp dụng kịch bản +14 ngày" }).click();
+  await page.getByRole("button", { name: /Chuyển duyệt kịch bản \+14 ngày/ }).click();
+
+  await expect(page.locator(".workspace-breadcrumb strong")).toHaveText("RM duyệt");
+  await expect(page.getByText("Kịch bản đã chọn")).toBeVisible();
+  await page.getByRole("button", { name: "Tạo phiên review" }).click();
+  const paper = page.locator(".review-paper");
+  await expect(paper.locator('.badge[title="draft"]')).toBeVisible();
+  await expect(paper.getByText(/AR-SME0009-\d+ \+14 ngày/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Gửi duyệt" }).click();
+  await expect(paper.locator('.badge[title="in_review"]')).toBeVisible();
+  await page.getByRole("button", { name: "Phê duyệt" }).click();
+  await expect(paper.locator('.badge[title="approved"]')).toBeVisible();
+  await page.getByRole("button", { name: "Gửi khách hàng" }).click();
+  await expect(paper.locator('.badge[title="published"]')).toBeVisible();
+  await page.getByRole("button", { name: "Xem bản tư vấn khách hàng" }).click();
+  await expect(page.getByText("Bản tư vấn gửi khách hàng")).toBeVisible();
+
+  // Sửa sau khi đã gửi → revision mới, quay về bản nháp, khóa bản tư vấn.
+  await page.getByPlaceholder("Lý do điều chỉnh, lưu ý cho khách hàng").fill("Khách đề nghị giảm số tiền");
+  await page.getByPlaceholder(/Hiện tại/).fill("5000000000");
+  await page.getByRole("button", { name: "Lưu chỉnh sửa" }).click();
+  await expect(paper.getByText("Revision 2")).toBeVisible();
+  await expect(paper.locator('.badge[title="draft"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Xem bản tư vấn khách hàng" })).toBeDisabled();
+  await expectNoConsentError(page);
+});

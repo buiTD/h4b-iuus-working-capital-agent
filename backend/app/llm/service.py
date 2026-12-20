@@ -215,9 +215,10 @@ class AdvisoryService:
         else:
             action = "unknown"
             reply = (
-                "Tôi chưa hiểu yêu cầu. Bạn có thể hỏi: stress-test một hóa đơn "
-                "('nếu hóa đơn X chậm N ngày'), giải thích nguyên nhân thiếu tiền, "
-                "hoặc cách giảm nhu cầu vay bằng phương án phi tín dụng."
+                "Tôi là trợ lý stress-test của hồ sơ này và chưa hiểu yêu cầu. Bạn có thể hỏi:\n"
+                "• Stress-test: 'Nếu hóa đơn lớn nhất về chậm 14 ngày thì sao?'\n"
+                "• Giải thích: 'Vì sao doanh nghiệp cần vay?', 'Phương án nào phù hợp nhất?'\n"
+                "• Phi tín dụng: 'Làm sao giảm nhu cầu vay?'"
             )
 
         if outcome.timed_out and manual_fallback is not None:
