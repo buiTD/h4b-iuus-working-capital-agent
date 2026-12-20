@@ -174,7 +174,8 @@ class ScenarioTraceStore:
                 created_at=row["created_at"],
                 model_usage=(
                     ModelUsage.model_validate_json(row["model_usage"])
-                    if row["model_usage"] else None
+                    if row["model_usage"]
+                    else None
                 ),
             )
             for row in rows
