@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,13 @@ from app.llm.guardrails import contains_banned_phrase
 from app.review.models import AuditEntry, ReviewSessionOut, RevisionOut
 from app.security.consent import CrossCustomerAccessError
 from app.security.pii import redact_text_for_log
+from app.security.state_token import InvalidStateToken, sign_state, verify_state
+
+REVIEW_STATE_HEADER = "X-H4B-Review-State"
+REVIEW_STATE_KIND = "review"
+MAX_REVIEW_STATE_TOKENS = 5
+
+AnalysisBuilder = Callable[[str, dict[str, Any] | None], dict[str, Any]]
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS review_sessions (
@@ -226,7 +234,145 @@ class ReviewStore:
                 revisions=revisions,
                 audit_trail=audit,
                 current_payload=payload,
+                state_token=self._sign_state(conn, row),
             )
+        finally:
+            conn.close()
+
+    # ---------- Stateless rehydration (serverless instances) ----------
+
+    @staticmethod
+    def _sign_state(conn: sqlite3.Connection, row: sqlite3.Row) -> str:
+        """Sign a compact replay of the session; analysis snapshots are recomputed."""
+        session_id = str(row["session_id"])
+        revisions = []
+        for r in conn.execute(
+            "SELECT * FROM review_revisions WHERE session_id = ? ORDER BY revision_no",
+            (session_id,),
+        ).fetchall():
+            payload = json.loads(str(r["payload"]))
+            revisions.append(
+                [
+                    str(r["revision_id"]),
+                    int(r["revision_no"]),
+                    str(r["note"]),
+                    str(r["created_by"]),
+                    str(r["created_at"]),
+                    payload.get("overrides") or {},
+                    payload.get("scenario"),
+                ]
+            )
+        audit = [
+            [
+                str(a["actor"]),
+                str(a["action"]),
+                str(a["reason"]),
+                int(a["revision_no"]),
+                str(a["created_at"]),
+            ]
+            for a in conn.execute(
+                "SELECT * FROM review_audit_log WHERE session_id = ? ORDER BY id", (session_id,)
+            ).fetchall()
+        ]
+        return sign_state(
+            REVIEW_STATE_KIND,
+            {
+                "id": session_id,
+                "sme": str(row["sme_id"]),
+                "st": str(row["status"]),
+                "cur": int(row["current_revision"]),
+                "apr": row["approved_revision"],
+                "pub": row["published_revision"],
+                "by": str(row["created_by"]),
+                "at": str(row["created_at"]),
+                "rev": revisions,
+                "aud": audit,
+            },
+        )
+
+    def rehydrate(self, header_value: str | None, build_analysis: AnalysisBuilder) -> int:
+        """Import sessions from signed state tokens when this instance lacks them.
+
+        A token replaces the local copy only when it carries a longer audit trail, so a
+        stale token can never roll a session back. Returns the number of imported sessions.
+        """
+        if not header_value:
+            return 0
+        imported = 0
+        for raw in header_value.split(",")[:MAX_REVIEW_STATE_TOKENS]:
+            if not raw.strip():
+                continue
+            try:
+                state = verify_state(raw, REVIEW_STATE_KIND)
+                if self._import_state(state, build_analysis):
+                    imported += 1
+            except (InvalidStateToken, KeyError, TypeError, ValueError):
+                continue
+        return imported
+
+    def _import_state(self, state: dict[str, Any], build_analysis: AnalysisBuilder) -> bool:
+        session_id = str(state["id"])
+        audit = list(state["aud"])
+        conn = self._connect()
+        try:
+            local_count = conn.execute(
+                "SELECT COUNT(*) FROM review_audit_log WHERE session_id = ?", (session_id,)
+            ).fetchone()[0]
+            if local_count >= len(audit):
+                return False
+            analyses: dict[str, dict[str, Any]] = {}
+            revision_rows = []
+            for rev_id, rev_no, note, by, at, overrides, scenario in state["rev"]:
+                key = json.dumps(scenario, sort_keys=True)
+                if key not in analyses:
+                    analyses[key] = build_analysis(str(state["sme"]), scenario)
+                payload = {"analysis": analyses[key], "overrides": overrides, "scenario": scenario}
+                revision_rows.append(
+                    (
+                        rev_id,
+                        session_id,
+                        int(rev_no),
+                        json.dumps(payload, ensure_ascii=False),
+                        note,
+                        by,
+                        at,
+                    )
+                )
+            conn.execute("DELETE FROM review_sessions WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM review_revisions WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM review_audit_log WHERE session_id = ?", (session_id,))
+            conn.execute(
+                "INSERT INTO review_sessions "
+                "(session_id, sme_id, status, current_revision, approved_revision, "
+                "published_revision, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    str(state["sme"]),
+                    str(state["st"]),
+                    int(state["cur"]),
+                    state.get("apr"),
+                    state.get("pub"),
+                    str(state["by"]),
+                    str(state["at"]),
+                ),
+            )
+            conn.executemany(
+                "INSERT INTO review_revisions VALUES (?, ?, ?, ?, ?, ?, ?)", revision_rows
+            )
+            conn.executemany(
+                "INSERT INTO review_audit_log "
+                "(session_id, revision_no, actor, action, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (session_id, int(no), actor, action, reason, at)
+                    for actor, action, reason, no, at in audit
+                ],
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 

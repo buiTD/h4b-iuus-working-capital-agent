@@ -18,7 +18,23 @@ from app.stress.models import StressTestResponse
 
 _STRESS_HINT = re.compile(r"\b(?:cham|tre|delay|stress|ve muon)\b")
 _MAIN_SOURCE_HINTS = ("nguon thu chinh", "nguon tra chinh", "nguon tra no chinh")
-_EXPLAIN_HINTS = ("vi sao", "tai sao", "nguyen nhan", "giai thich", "why")
+_EXPLAIN_HINTS = (
+    "vi sao",
+    "tai sao",
+    "nguyen nhan",
+    "giai thich",
+    "why",
+    "phuong an",
+    "san pham",
+    "tot nhat",
+    "nen chon",
+    "khuyen nghi",
+    "nguon tra",
+    "nhu cau von",
+    "can vay",
+    "vay bao nhieu",
+    "tom tat",
+)
 _OPTIMIZE_HINTS = (
     "giam vay",
     "giam nhu cau vay",

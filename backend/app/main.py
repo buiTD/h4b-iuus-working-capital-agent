@@ -30,6 +30,7 @@ from app.mocks.cic import MockCICService
 from app.mocks.core_banking import MockCoreBankingService
 from app.mocks.einvoice import MockEInvoiceService
 from app.mocks.models import CICReportResponse, CoreBankingResponse, EInvoiceResponse, Provenance
+from app.openapi_docs import install_openapi
 from app.review.models import (
     CustomerAdvisoryOut,
     ReviewActionRequest,
@@ -38,7 +39,7 @@ from app.review.models import (
     ReviewSessionCreate,
     ReviewSessionOut,
 )
-from app.review.store import ReviewStore, ReviewWorkflowError
+from app.review.store import REVIEW_STATE_HEADER, ReviewStore, ReviewWorkflowError
 from app.rules.appendix_a import AppendixARuleEngine
 from app.rules.models import (
     CaseEligibilitySummary,
@@ -47,6 +48,8 @@ from app.rules.models import (
     ProductNotFoundError,
 )
 from app.security.consent import (
+    CONSENT_TOKEN_HEADER,
+    ConsentGrantOut,
     ConsentRecord,
     ConsentRequest,
     ConsentRequiredError,
@@ -54,6 +57,10 @@ from app.security.consent import (
     CrossCustomerAccessError,
     SMENotFoundError,
     collect_consent_ids,
+    consent_mode,
+    issue_consent_token,
+    parse_consent_tokens,
+    presented_consents,
     require_consents,
 )
 from app.security.pii import redact_text_for_log
@@ -264,6 +271,20 @@ def get_review_store(request: Request) -> ReviewStore:
     if store is None:
         store = ReviewStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
         request.app.state.review_store = store
+    header = request.headers.get(REVIEW_STATE_HEADER)
+    if header and not getattr(request.state, "review_rehydrated", False):
+        # Serverless: the session may have been created on another instance.
+        request.state.review_rehydrated = True
+        settings = load_settings(request.app.state.explicit_db_path)
+        engine = CashflowAnalysisEngine(settings.data_db_path)
+
+        def build_analysis(sme_id: str, scenario: dict[str, Any] | None) -> dict[str, Any]:
+            scenario_tuple = (
+                (str(scenario["invoice_id"]), int(scenario["delay_days"])) if scenario else None
+            )
+            return engine.analyze(sme_id, scenario=scenario_tuple).model_dump(mode="json")
+
+        store.rehydrate(header, build_analysis)
     return store
 
 
@@ -293,7 +314,9 @@ def create_app(
 
     @application.middleware("http")
     async def redact_request_logs(request: Request, call_next: Any) -> Any:
-        response = await call_next(request)
+        # Consent tokens let any serverless instance verify consent recorded elsewhere.
+        with presented_consents(parse_consent_tokens(request.headers.get(CONSENT_TOKEN_HEADER))):
+            response = await call_next(request)
         safe_path = redact_text_for_log(str(request.url.path))
         logger.info("%s %s -> %s", request.method, safe_path, response.status_code)
         return response
@@ -395,22 +418,48 @@ def create_app(
 
     @application.post(
         "/api/v1/consent",
-        response_model=ConsentRecord,
+        response_model=ConsentGrantOut,
         status_code=status.HTTP_201_CREATED,
         tags=["consent"],
     )
     def record_consent(
         payload: ConsentRequest,
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
-    ) -> ConsentRecord:
-        """Record customer/RM consent for CIC, Core Banking, and e-Invoice data access."""
-        return active_store.record_consent(
+    ) -> ConsentGrantOut:
+        """Record consent for CIC, Core Banking and e-Invoice access.
+
+        The response carries ``consent_token``. Send it back in the ``X-H4B-Consent``
+        header so that every server instance (serverless) can verify the consent.
+        """
+        record = active_store.record_consent(
             sme_id=payload.sme_id,
             scopes=payload.scopes,
             granted_by=payload.granted_by,
             channel=payload.channel,
             note=payload.note,
         )
+        return ConsentGrantOut(**record.model_dump(), consent_token=issue_consent_token(record))
+
+    @application.get("/api/v1/consent/{sme_id}/status", tags=["consent"])
+    def consent_status(
+        sme_id: str,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> dict[str, Any]:
+        """Effective consent for the case on this instance (app DB + presented token)."""
+        normalized = sme_id.strip()
+        records = active_store.list_consents(normalized)
+        granted = sorted(
+            {scope for record in records if not record.revoked for scope in record.scopes}
+        )
+        missing = [scope for scope in ("cic", "core_banking", "e_invoice") if scope not in granted]
+        return {
+            "sme_id": normalized,
+            "granted_scopes": granted,
+            "missing_scopes": missing,
+            "all_granted": not missing,
+            "any_revoked": any(record.revoked for record in records),
+            "consent_mode": consent_mode(),
+        }
 
     @application.get(
         "/api/v1/consent/{sme_id}",
@@ -1084,6 +1133,7 @@ def create_app(
             resolved_db=resolved_db,
         )
 
+    install_openapi(application)
     return application
 
 

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
@@ -12,9 +16,29 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from app.security.pii import redact_text_for_log
+from app.security.state_token import InvalidStateToken, sign_state, verify_state
 
 ConsentScope = Literal["cic", "core_banking", "e_invoice"]
 ALL_CONSENT_SCOPES: tuple[ConsentScope, ...] = ("cic", "core_banking", "e_invoice")
+
+CONSENT_TOKEN_HEADER = "X-H4B-Consent"
+CONSENT_TOKEN_KIND = "consent"
+CONSENT_TOKEN_TTL_SECONDS = 12 * 60 * 60
+MAX_PRESENTED_TOKENS = 8
+
+# Consent tokens presented with the current HTTP request (see ``presented_consents``).
+_presented: ContextVar[tuple[ConsentRecord, ...]] = ContextVar("h4b_presented_consents", default=())
+
+
+def consent_mode() -> str:
+    """``store``: app DB is authoritative (single process, default).
+
+    ``token``: only consents presented as signed tokens count; the app DB keeps the
+    audit copy and revocation tombstones. Used on serverless deployments where each
+    instance has its own ``/tmp`` database.
+    """
+    mode = os.environ.get("H4B_CONSENT_MODE", "store").strip().lower()
+    return "token" if mode == "token" else "store"
 
 
 class ConsentRequiredError(PermissionError):
@@ -60,6 +84,68 @@ class ConsentRecord(BaseModel):
     granted_at_utc: str
     revoked: bool = False
     note: str = ""
+
+
+class ConsentGrantOut(ConsentRecord):
+    """Consent record plus the signed token the client sends back on later requests."""
+
+    consent_token: str
+    consent_token_expires_in: int = CONSENT_TOKEN_TTL_SECONDS
+    consent_token_header: str = CONSENT_TOKEN_HEADER
+
+
+def issue_consent_token(record: ConsentRecord) -> str:
+    """Sign the PII-free consent record so any instance can verify it."""
+    return sign_state(
+        CONSENT_TOKEN_KIND,
+        {
+            "id": record.consent_id,
+            "sme": record.sme_id,
+            "sc": list(record.scopes),
+            "by": record.granted_by,
+            "ch": record.channel,
+            "at": record.granted_at_utc,
+        },
+        ttl_seconds=CONSENT_TOKEN_TTL_SECONDS,
+    )
+
+
+def parse_consent_tokens(header_value: str | None) -> tuple[ConsentRecord, ...]:
+    """Parse a comma-separated header of consent tokens; invalid tokens are ignored."""
+    if not header_value:
+        return ()
+    records: list[ConsentRecord] = []
+    for raw in header_value.split(",")[:MAX_PRESENTED_TOKENS]:
+        if not raw.strip():
+            continue
+        try:
+            data = verify_state(raw, CONSENT_TOKEN_KIND)
+            scopes = [scope for scope in data.get("sc", []) if scope in ALL_CONSENT_SCOPES]
+            if not scopes:
+                continue
+            records.append(
+                ConsentRecord(
+                    consent_id=str(data["id"]),
+                    sme_id=str(data["sme"]).strip(),
+                    scopes=scopes,
+                    granted_by=str(data.get("by", "")),
+                    channel=str(data.get("ch", "token")),
+                    granted_at_utc=str(data.get("at", "")),
+                )
+            )
+        except (InvalidStateToken, KeyError, ValueError):
+            continue
+    return tuple(records)
+
+
+@contextmanager
+def presented_consents(records: tuple[ConsentRecord, ...]) -> Iterator[None]:
+    """Bind consent tokens presented with the current request."""
+    reset = _presented.set(records)
+    try:
+        yield
+    finally:
+        _presented.reset(reset)
 
 
 class ConsentRequest(BaseModel):
@@ -140,20 +226,53 @@ class ConsentStore:
 
     def list_consents(self, sme_id: str) -> list[ConsentRecord]:
         """Return all consent records belonging strictly to sme_id."""
+        normalized = sme_id.strip()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT payload, revoked_at_utc FROM consent_records WHERE sme_id = ? ORDER BY seq",
-                (sme_id.strip(),),
+                (normalized,),
             ).fetchall()
-        return [
+        local = [
             ConsentRecord.model_validate_json(payload).model_copy(
                 update={"revoked": revoked is not None}
             )
             for payload, revoked in rows
         ]
+        known = {record.consent_id: record for record in local}
+        token_mode = consent_mode() == "token"
+        merged = [record for record in local if record.revoked or not token_mode]
+        for record in _presented.get():
+            if record.sme_id != normalized:
+                continue
+            existing = known.get(record.consent_id)
+            if existing is not None and existing.revoked:
+                continue  # tombstone already listed; revocation always wins
+            if existing is not None and not token_mode:
+                continue  # already listed from the app DB
+            merged.append(record)
+        merged.sort(key=lambda record: record.granted_at_utc)
+        return merged
+
+    def _tombstone_presented(self, sme_id: str, consent_id: str | None = None) -> int:
+        """Persist revocation for tokens presented with this request (cross-instance)."""
+        now = datetime.now(UTC).isoformat()
+        count = 0
+        with self._lock, self._conn:
+            for record in _presented.get():
+                if record.sme_id != sme_id or (consent_id and record.consent_id != consent_id):
+                    continue
+                inserted = self._conn.execute(
+                    "INSERT OR IGNORE INTO consent_records"
+                    "(consent_id, sme_id, payload, revoked_at_utc) VALUES (?, ?, ?, ?)",
+                    (record.consent_id, sme_id, record.model_dump_json(), now),
+                )
+                count += inserted.rowcount
+        return count
 
     def revoke_consent(self, sme_id: str, consent_id: str) -> bool:
         """Revoke an existing consent record owned by sme_id."""
+        if self._tombstone_presented(sme_id.strip(), consent_id):
+            return True
         with self._lock, self._conn:
             updated = self._conn.execute(
                 "UPDATE consent_records SET revoked_at_utc = COALESCE(revoked_at_utc, ?) "
@@ -163,14 +282,15 @@ class ConsentStore:
             return updated.rowcount > 0
 
     def revoke_all(self, sme_id: str) -> int:
-        """Revoke every active scope for this case in one transaction."""
+        """Revoke every active scope for this case (local rows and presented tokens)."""
+        tombstoned = self._tombstone_presented(sme_id.strip())
         with self._lock, self._conn:
             updated = self._conn.execute(
                 "UPDATE consent_records SET revoked_at_utc = ? "
                 "WHERE sme_id = ? AND revoked_at_utc IS NULL",
                 (datetime.now(UTC).isoformat(), sme_id.strip()),
             )
-            return updated.rowcount
+            return updated.rowcount + tombstoned
 
     def clear(self) -> None:
         """Reset all stored consent records (for tests)."""

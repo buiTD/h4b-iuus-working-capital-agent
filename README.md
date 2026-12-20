@@ -113,20 +113,24 @@ Luồng UI: (1) Dashboard ghi consent → (2) Dự báo 26 tuần → (3) Chẩn
    ```bash
    curl http://127.0.0.1:8000/api/v1/mocks/cic/SME0009
    ```
-3. **Ghi nhận Consent cho `SME0009`:**
+3. **Ghi nhận Consent cho `SME0009`** (response có `consent_token`):
    ```bash
-   curl -X POST http://127.0.0.1:8000/api/v1/consent \
+   TOKEN=$(curl -s -X POST http://127.0.0.1:8000/api/v1/consent \
      -H "Content-Type: application/json" \
-     -d '{"sme_id": "SME0009", "scopes": ["cic", "core_banking", "e_invoice"], "granted_by": "chu_doanh_nghiep", "channel": "sandbox_ui"}'
+     -d '{"sme_id": "SME0009", "scopes": ["cic", "core_banking", "e_invoice"], "granted_by": "chu_doanh_nghiep", "channel": "sandbox_ui"}' \
+     | python -c "import json,sys; print(json.load(sys.stdin)['consent_token'])")
    ```
-4. **Truy vấn 3 hệ thống giả lập & Máy luật Appendix A cho `SME0009`:**
+4. **Truy vấn 3 hệ thống giả lập & Máy luật Appendix A cho `SME0009`** (gửi kèm `X-H4B-Consent`; bắt buộc trên Vercel, tùy chọn khi chạy local):
    ```bash
-   curl http://127.0.0.1:8000/api/v1/mocks/cic/SME0009
-   curl http://127.0.0.1:8000/api/v1/mocks/core-banking/SME0009
-   curl http://127.0.0.1:8000/api/v1/mocks/e-invoice/SME0009
-   curl http://127.0.0.1:8000/api/v1/eligibility/SME0009
-   curl http://127.0.0.1:8000/api/v1/eligibility/SME0009/P-VPB-REV
+   H="X-H4B-Consent: $TOKEN"
+   curl -H "$H" http://127.0.0.1:8000/api/v1/mocks/cic/SME0009
+   curl -H "$H" http://127.0.0.1:8000/api/v1/mocks/core-banking/SME0009
+   curl -H "$H" http://127.0.0.1:8000/api/v1/mocks/e-invoice/SME0009
+   curl -H "$H" http://127.0.0.1:8000/api/v1/eligibility/SME0009
+   curl -H "$H" http://127.0.0.1:8000/api/v1/eligibility/SME0009/P-VPB-REV
    ```
+
+Đặc tả đầy đủ (request/response, mã lỗi, header, luồng gọi, khung API bên thứ ba): [`docs/api-specification.md`](docs/api-specification.md) · OpenAPI: [`docs/openapi.json`](docs/openapi.json).
 
 ---
 
@@ -139,7 +143,21 @@ pytest -v
 ```
 
 * Trong môi trường CI (GitHub Actions) không có file `working_capital.sqlite`, bộ test dùng fixture SQLite giả lập trong `tests/conftest.py` (tự gán `H4B_DATA_DB`).
+* Sau khi đổi API, chạy `python scripts/export_openapi.py` để cập nhật `docs/openapi.json` (test `tests/test_openapi_contract.py` sẽ báo nếu quên).
 * Khi chạy trên máy local có sẵn `../ai-working-capital-financing/data/working_capital.sqlite` (hoặc đặt `H4B_REAL_DATA_DB`), `tests/test_real_dataset_smoke.py` kiểm chứng 6 hồ sơ thực tế (`SME0009`, `SME1091`, `SME0007`, `SME0043`, `SME0193`, `SME1301`) và `tests/test_practice_eligibility_684.py` đối chiếu khớp **684/684** cặp trong `practice_set/practice_t1_eligibility.csv`.
+
+### Kiểm thử end-to-end bằng Playwright
+
+```bash
+cd frontend
+npx playwright install chromium        # lần đầu
+npm run test:e2e:serverless            # 2 backend có DB riêng sau proxy luân phiên (giả lập Vercel), tự bật/tắt server
+npm run test:e2e                       # dùng backend :8000 + Vite :5173 đang chạy sẵn
+E2E_BASE_URL=https://<deploy>.vercel.app npm run test:e2e   # chạy trên bản deploy
+npm run test:e2e:report                # xem báo cáo HTML, trace khi lỗi
+```
+
+Bộ test (`frontend/e2e/`) gồm 16 kịch bản: consent (khóa bước, cấp quyền đi qua 6 bước nhiều vòng, tải lại trang, thu hồi, mất quyền giữa chừng và xác nhận lại), 5 tình huống demo theo BRD, stress-test + chat nhiều lượt với trợ lý ở 1440/1280/1024px, và RM review → xuất bản → sửa phải duyệt lại. Test tự fail nếu có response 5xx hoặc `403 CONSENT_REQUIRED` sau khi đã cấp quyền. CI chạy job `e2e-playwright`.
 
 ---
 
@@ -176,7 +194,7 @@ pytest -v
 ### Assumptions
 * Ngày chốt đánh giá mặc định là `2026-12-03`; tỷ giá USD/VND minh họa cố định `25.400` theo `data/manifest.json`.
 * Quyền truy cập, phiên RM duyệt, nhật ký thao tác và trace AI lưu trong SQLite ứng dụng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`). Khi các tiến trình dùng cùng tệp, trạng thái tiếp tục được đọc sau khi khởi động lại.
-* Bản demo Vercel dùng `/tmp/h4b_app.sqlite` theo cấu hình mặc định. Mỗi instance có vùng lưu trữ riêng. Việc đổi instance hoặc tạo instance mới có thể yêu cầu ghi nhận lại quyền và tạo lại phiên duyệt.
+* Bản demo Vercel dùng `/tmp/h4b_app.sqlite`; mỗi instance serverless có vùng lưu trữ riêng. Để consent và phiên duyệt không bị mất khi request rơi vào instance khác, server trả token ký HMAC (`consent_token`, `state_token`) và trình duyệt gửi lại qua header `X-H4B-Consent` / `X-H4B-Review-State`; `vercel_entry.py` bật `H4B_CONSENT_MODE=token`. **Cần đặt `H4B_STATE_SECRET`** (chuỗi ngẫu nhiên, giống nhau cho mọi instance) trong Vercel → Settings → Environment Variables. Lịch sử trace AI vẫn theo từng instance.
 * Máy chủ có thể dùng LLM để hiểu câu hỏi. Các số tiền và kết luận được tính từ dữ liệu dự báo. Khi thiếu cấu hình hoặc gặp lỗi, trợ lý chuyển sang phân tích theo quy tắc và hiển thị lý do. Kiểm tra `GET /api/v1/advisory/status` để xem đã cấu hình hay chưa. Một câu trả lời thực tế có `llm_used: true` mới xác nhận AI đã tham gia xử lý lượt đó.
 
 ### Limitations

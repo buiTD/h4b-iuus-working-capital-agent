@@ -84,6 +84,13 @@ class ReviewSessionOut(BaseModel):
     revisions: list[RevisionOut] = Field(default_factory=list)
     audit_trail: list[AuditEntry] = Field(default_factory=list)
     current_payload: dict[str, Any] = Field(default_factory=dict)
+    state_token: str | None = Field(
+        default=None,
+        description=(
+            "Token ký HMAC chứa trạng thái phiên (không có PII). Gửi lại trong header "
+            "X-H4B-Review-State để instance serverless khác dựng lại phiên."
+        ),
+    )
 
 
 class CustomerAdvisoryOut(BaseModel):

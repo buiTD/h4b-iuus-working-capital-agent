@@ -4,8 +4,8 @@ import {
   ClipboardCheck, Columns3, FileSearch, LockKeyhole, PanelLeftClose,
   ShieldCheck, Sparkles,
 } from "lucide-react";
-import { Analysis, api, DISCLAIMER, StressResult } from "./api";
-import { ErrorNotice, Spinner } from "./components/ui";
+import { Analysis, api, CONSENT_REQUIRED_EVENT, DISCLAIMER, setActiveCase, StressResult } from "./api";
+import { ErrorNotice, Notice, Spinner } from "./components/ui";
 import Copilot from "./components/Copilot";
 import Drawer from "./components/Drawer";
 import Dashboard from "./screens/Dashboard";
@@ -37,6 +37,8 @@ export default function App() {
   const [revoking, setRevoking] = useState(false);
   const [grantError, setGrantError] = useState<unknown>(null);
   const [consentOpen, setConsentOpen] = useState(false);
+  const [consentLost, setConsentLost] = useState(false);
+  const [screenEpoch, setScreenEpoch] = useState(0);
   const [copilotOpen, setCopilotOpen] = useState(() => window.matchMedia("(min-width: 1281px)").matches);
   const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 900px)").matches);
   const [reviewDirty, setReviewDirty] = useState(false);
@@ -48,6 +50,8 @@ export default function App() {
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
   const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(null);
   const smeRef = useRef(smeId);
+  const consentedRef = useRef(consented);
+  consentedRef.current = consented;
   const requestInFlight = useRef(false);
   const consentVersion = useRef(0);
   const profile = DEMO_PROFILES.find((item) => item.id === smeId);
@@ -57,19 +61,38 @@ export default function App() {
   const showCopilot = tab === "stress" && copilotOpen;
 
   useEffect(() => {
+    setActiveCase(smeId);
     let active = true;
     const version = consentVersion.current;
-    void api.listConsents(smeId).then((records) => {
+    void api.consentStatus(smeId).then((status) => {
       if (!active || smeRef.current !== smeId || consentVersion.current !== version) return;
-      const scopes = new Set(records.filter((record) => !record.revoked).flatMap((record) => record.scopes));
+      const scopes = new Set(status.granted_scopes);
       const granted = Object.keys(SCOPE).every((required) => scopes.has(required));
       setConsented(granted);
-      setRevoked(!granted && records.some((record) => record.revoked));
+      setRevoked(!granted && status.any_revoked);
     }).catch((error: unknown) => {
       if (active && smeRef.current === smeId && consentVersion.current === version) setGrantError(error);
     });
     return () => { active = false; };
   }, [smeId]);
+
+  // The server answered CONSENT_REQUIRED although the UI believed consent was recorded
+  // (token expired/revoked, or a serverless instance without the record). Flip the UI back
+  // to "not granted" and reopen the drawer so that the RM's confirmation records it again.
+  useEffect(() => {
+    const onConsentRequired = (event: Event) => {
+      const target = (event as CustomEvent<{ smeId?: string }>).detail?.smeId;
+      if (target && target !== smeRef.current) return;
+      if (requestInFlight.current) return;
+      if (!consentedRef.current) return;
+      consentVersion.current += 1;
+      setConsented(false);
+      setConsentLost(true);
+      setConsentOpen(true);
+    };
+    window.addEventListener(CONSENT_REQUIRED_EVENT, onConsentRequired);
+    return () => window.removeEventListener(CONSENT_REQUIRED_EVENT, onConsentRequired);
+  }, []);
 
   useEffect(() => {
     const desktop = window.matchMedia("(min-width: 1281px)");
@@ -95,6 +118,8 @@ export default function App() {
       return;
     }
     setTab(id);
+    // First visit to stress-test: open the AI assistant so chat is visible on every screen size.
+    if (id === "stress" && !visited.has("stress")) setCopilotOpen(true);
     setVisited((previous) => previous.has(id) ? previous : new Set(previous).add(id));
     window.scrollTo({ top: 0, behavior: "instant" });
   };
@@ -111,6 +136,7 @@ export default function App() {
       smeRef.current = normalized;
       setSmeId(normalized);
       setConsented(false);
+      setConsentLost(false);
       setRevoked(false);
       setGrantError(null);
       setSessionId(null);
@@ -127,23 +153,28 @@ export default function App() {
   };
 
   const grantConsent = async () => {
-    if (consented) {
-      setConsentOpen(false);
-      goTo("diagnosis", true);
-      return;
-    }
     if (requestInFlight.current) return;
     requestInFlight.current = true;
     consentVersion.current += 1;
     setGranting(true);
     setGrantError(null);
+    const recovering = consentLost && tab !== "dashboard";
     try {
-      await api.grantConsent(smeId);
+      // Verify with the server even when the UI shows "granted": the record may live on
+      // another instance or have expired. Only a server-side "all granted" skips the POST.
+      const status = consented ? await api.consentStatus(smeId).catch(() => null) : null;
+      if (!status?.all_granted) await api.grantConsent(smeId);
       setConsented(true);
       setRevoked(false);
+      setConsentLost(false);
       complete("dashboard");
       setConsentOpen(false);
-      goTo("diagnosis", true);
+      if (recovering) {
+        // Stay on the current step and reload it with the renewed consent.
+        setScreenEpoch((value) => value + 1);
+      } else {
+        goTo("diagnosis", true);
+      }
     } catch (error) {
       setGrantError(error);
     } finally {
@@ -160,6 +191,7 @@ export default function App() {
     setGrantError(null);
     try {
       await api.revokeCaseConsents(smeId);
+      setConsentLost(false);
       setConsented(false);
       setRevoked(true);
       setCompleted(new Set());
@@ -248,7 +280,7 @@ export default function App() {
       </header>
 
       <main className="workspace-main">
-        <div className="workspace-screen" key={smeId}>
+        <div className="workspace-screen" key={smeId + ":" + screenEpoch}>
           <div hidden={tab !== "dashboard"}>
             <Dashboard smeId={smeId} consented={consented} revoked={revoked} revoking={revoking}
               scope={scope} error={consented || revoked ? grantError : null} onOpen={openProfile} onRevoke={() => void revokeConsent()} />
@@ -264,7 +296,8 @@ export default function App() {
           </div>}
           {visited.has("stress") && <div hidden={tab !== "stress"}>
             <StressTest smeId={smeId} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}
-              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview} onScenarioViewed={setViewedScenario} onComplete={() => complete("stress")} />
+              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview}
+              copilotOpen={showCopilot} onOpenCopilot={() => setCopilotOpen(true)} onScenarioViewed={setViewedScenario} onComplete={() => complete("stress")} />
           </div>}
           {visited.has("review") && <div hidden={tab !== "review"}>
             <Review smeId={smeId} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
@@ -291,7 +324,7 @@ export default function App() {
           <button type="button" onClick={() => { openProfile(pendingProfile, true); setPendingProfile(null); }}>Chuyển hồ sơ</button>
         </div>
       </Drawer>}
-      {consentOpen && <Drawer title="Quyền truy cập hồ sơ" onClose={() => { if (!granting) setConsentOpen(false); }}>
+      {consentOpen && <Drawer title="Quyền truy cập hồ sơ" onClose={() => { if (!granting) { setConsentOpen(false); } }}>
         <div className="drawer-context"><Building2 size={20} /><div><strong>{profile?.name ?? smeId}</strong><p>{smeId} {scope && " · " + scope}</p></div></div>
         <dl className="drawer-facts">
           <div><dt>Phạm vi tư vấn</dt><dd>{scope ?? "Đối chiếu khi phân tích hồ sơ"}</dd></div>
@@ -300,10 +333,14 @@ export default function App() {
         </dl>
         <h3>Nguồn dữ liệu được phép</h3>
         <ul className="drawer-scopes">{Object.values(SCOPE).map((label) => <li key={label}><ShieldCheck size={18} />{label}</li>)}</ul>
+        {consentLost && <Notice tone="warn" title="Cần xác nhận lại quyền truy cập">
+          Máy chủ chưa ghi nhận quyền cho hồ sơ này (phiên đã hết hạn, đã thu hồi hoặc máy chủ vừa khởi động lại).
+          Xác nhận lại để tiếp tục đúng bước đang làm.
+        </Notice>}
         <p className="muted">Trong môi trường mô phỏng, RM ghi nhận xác nhận đã có sự đồng ý của khách hàng.</p>
         {grantError !== null && <ErrorNotice error={grantError} />}
         <div className="drawer-actions"><button type="button" onClick={() => void grantConsent()} disabled={granting}>
-          {granting ? <Spinner label="Đang ghi nhận..." /> : consented ? "Mở dự báo" : "Xác nhận quyền và bắt đầu"} <ArrowRight size={17} />
+          {granting ? <Spinner label="Đang ghi nhận..." /> : consentLost ? "Xác nhận lại quyền truy cập" : consented ? "Tiếp tục phân tích" : "Xác nhận quyền và bắt đầu"} <ArrowRight size={17} />
         </button></div>
       </Drawer>}
     </div>
