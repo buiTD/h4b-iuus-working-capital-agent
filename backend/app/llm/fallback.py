@@ -33,6 +33,12 @@ _OPTIMIZE_HINTS = (
 _FOLLOW_UP_HINTS = ("tang len", "giam xuong", "doi sang", "doi thanh", "khoan nay", "hoa don nay")
 
 
+def requests_root_cause(message: str) -> bool:
+    """Recognize an explicit request for diagnosis alongside a simulation."""
+    text = normalize_vietnamese(message)
+    return any(hint in text for hint in ("nguyen nhan", "vi sao thieu tien", "tai sao thieu tien"))
+
+
 def parse_rm_question(
     message: str,
     candidate_invoice_ids: list[str],

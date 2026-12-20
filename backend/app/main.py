@@ -53,6 +53,8 @@ from app.security.consent import (
     ConsentStore,
     CrossCustomerAccessError,
     SMENotFoundError,
+    collect_consent_ids,
+    require_consents,
 )
 from app.security.pii import redact_text_for_log
 from app.stress.models import StressPresetResponse, StressTestRequest, StressTestResponse
@@ -119,24 +121,6 @@ def get_advisory_service(
 ) -> AdvisoryService:
     """Build the advisory chat service (LLM when configured, fallback otherwise)."""
     return AdvisoryService(resolved_db, trace_store=active_trace_store)
-
-
-def require_consents(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> None:
-    """Raise ConsentRequiredError unless every scope is granted for sme_id."""
-    _collect_consent_ids(store, sme_id, scopes)
-
-
-def _collect_consent_ids(store: ConsentStore, sme_id: str, scopes: tuple[str, ...]) -> list[str]:
-    """Verify all scopes are active for sme_id and return their consent IDs."""
-    consent_ids: list[str] = []
-    records = [record for record in reversed(store.list_consents(sme_id)) if not record.revoked]
-    for scope in scopes:
-        record = next((record for record in records if scope in record.scopes), None)
-        if record is None:
-            raise ConsentRequiredError(sme_id, scope)  # type: ignore[arg-type]
-        if record.consent_id not in consent_ids:
-            consent_ids.append(record.consent_id)
-    return consent_ids
 
 
 def _build_customer_advisory(
@@ -1087,7 +1071,7 @@ def create_app(
         session, rev_id, rev_no, note, rev_payload = store.get_approved_revision_for_export(
             session_id.strip(), expected_sme_id=sme_id
         )
-        consent_ids = _collect_consent_ids(
+        consent_ids = collect_consent_ids(
             active_store, session.sme_id, ("core_banking", "cic", "e_invoice")
         )
         return _build_customer_advisory(

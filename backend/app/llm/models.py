@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import DiagnosisReport, OptimizeResponse
@@ -64,6 +64,17 @@ class SuggestedScenario(BaseModel):
     expected_date: str
 
 
+class PolicyReference(BaseModel):
+    """Reviewed system policy excerpt and its document source."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    title: str
+    excerpt: str
+    source: str
+
+
 class ScenarioTraceOut(BaseModel):
     """Persisted trace of an AI advisory / stress-scenario attempt (PII-masked)."""
 
@@ -104,3 +115,4 @@ class AdvisoryChatResponse(BaseModel):
     optimization: OptimizeResponse | None = None
     clarification: ScenarioClarification | None = None
     tool_runs: list[str] = Field(default_factory=list)
+    references: list[PolicyReference] = Field(default_factory=list)

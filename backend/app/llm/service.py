@@ -10,12 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from app.cashflow.engine import CashflowAnalysisEngine
+from opentelemetry import trace
+
 from app.cashflow.models import CaseCashflowAnalysis
 from app.config import NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import OptimizeRequest
-from app.diagnosis.non_credit import NonCreditOptimizer
-from app.diagnosis.root_cause import DiagnosisEngine
 from app.llm import fallback
 from app.llm.client import (
     LLMCallError,
@@ -30,21 +29,24 @@ from app.llm.guardrails import (
     sanitize_output,
     validate_scenario_payload,
 )
+from app.llm.knowledge import retrieve_policies
 from app.llm.models import (
     AdvisoryChatResponse,
     AdvisoryPlan,
     AdvisoryScenarioContext,
     FallbackReason,
     ManualFallbackOption,
+    PolicyReference,
     ScenarioClarification,
     ScenarioTraceOut,
     SuggestedScenario,
 )
 from app.llm.prompts import FEW_SHOT_EXAMPLES, SYSTEM_PROMPT
+from app.llm.tools import CaseTools
 from app.llm.trace_store import ScenarioTraceStore
-from app.stress.orchestrator import StressTestOrchestrator
 
 logger = logging.getLogger("h4b_wc_agent.llm")
+tracer = trace.get_tracer(__name__)
 
 TraceMode = Literal["llm", "fallback", "timeout_fallback", "error_fallback", "rejected"]
 TraceStatus = Literal[
@@ -77,16 +79,12 @@ class AdvisoryService:
         trace_store: ScenarioTraceStore | None = None,
     ) -> None:
         self._db_path = Path(db_path)
-        self._engine = CashflowAnalysisEngine(db_path)
-        self._diagnosis = DiagnosisEngine(db_path)
-        self._optimizer = NonCreditOptimizer(db_path)
-        self._stress = StressTestOrchestrator(db_path)
         self._llm = llm_client if llm_client is not None else LLMClient()
         self._trace_store = trace_store
 
     def suggest_scenarios(self, sme_id: str) -> list[SuggestedScenario]:
         """Return deterministic 1-click stress scenario suggestions for sme_id."""
-        analysis = self._engine.analyze(sme_id.strip())
+        analysis = CaseTools(self._db_path, sme_id).analyze()
         return fallback.build_suggested_scenarios(analysis)
 
     def list_traces(self, sme_id: str, limit: int = 20) -> list[ScenarioTraceOut]:
@@ -95,6 +93,9 @@ class AdvisoryService:
             return []
         return self._trace_store.list_for_sme(sme_id.strip(), limit=limit)
 
+    @tracer.start_as_current_span(
+        "advisory.chat", record_exception=False, set_status_on_exception=False
+    )
     def chat(
         self,
         sme_id: str,
@@ -105,14 +106,20 @@ class AdvisoryService:
         """Parse the RM question, run the matching engine tool, narrate & trace."""
         t0 = time.perf_counter()
         normalized = sme_id.strip()
-        analysis = self._engine.analyze(normalized)
+        tools = CaseTools(self._db_path, normalized, check_consent)
+        analysis = tools.analyze()
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
         if context and (context.sme_id != normalized or context.invoice_id not in candidate_ids):
             raise ValueError("Kịch bản trước đó không thuộc hồ sơ đang xem")
         preferred_id = fallback.pick_preferred_candidate_id(analysis)
         masked_message = mask_pii_for_prompt(message)
 
-        outcome = self._parse_question(masked_message, analysis, preferred_id, context)
+        with tracer.start_as_current_span(
+            "advisory.retrieve", record_exception=False, set_status_on_exception=False
+        ) as retrieval:
+            references = retrieve_policies(masked_message)
+            retrieval.set_attribute("iuus.reference.count", len(references))
+        outcome = self._parse_question(masked_message, analysis, preferred_id, context, references)
         if check_consent is not None:
             check_consent()
         plan = outcome.plan
@@ -128,7 +135,7 @@ class AdvisoryService:
         diagnosis = None
         optimization = None
         clarification = None
-        tool_runs = ["cashflow_analysis"]
+        tool_runs = ["cashflow_analysis", "policy_lookup", "classify_request"]
         parsed_invoice_id: str | None = None
         parsed_delay_days: int | None = None
 
@@ -149,11 +156,13 @@ class AdvisoryService:
                     error_detail=str(exc),
                 )
                 raise
-            stress_result = self._stress.run(
-                normalized, parsed_invoice_id, parsed_delay_days, baseline=analysis
-            )
+            stress_result = tools.stress(parsed_invoice_id, parsed_delay_days, baseline=analysis)
             tool_runs.append("stress_test")
             reply = fallback.narrate_stress_result(stress_result)
+            if fallback.requests_root_cause(masked_message):
+                diagnosis = tools.diagnose()
+                tool_runs.append("diagnosis")
+                reply += "\n\n" + fallback.narrate_diagnosis(diagnosis)
         elif action == "clarify":
             delay_days = plan.delay_days
             if delay_days is not None and not 1 <= delay_days <= 28:
@@ -173,7 +182,7 @@ class AdvisoryService:
             else:
                 reply = f"Hóa đơn {invoice_id} sẽ chậm bao nhiêu ngày, từ 1 đến 28?"
         elif action == "explain":
-            diagnosis = self._diagnosis.diagnose(normalized)
+            diagnosis = tools.diagnose()
             tool_runs.append("diagnosis")
             reply = (
                 fallback.narrate_analysis(analysis) + "\n\n" + fallback.narrate_diagnosis(diagnosis)
@@ -181,7 +190,7 @@ class AdvisoryService:
         elif action == "optimize":
             lever = fallback.parse_optimization_lever(masked_message)
             if lever:
-                optimization = self._optimizer.optimize(normalized, OptimizeRequest(levers=[lever]))
+                optimization = tools.optimize(OptimizeRequest(levers=[lever]))
                 tool_runs.append("non_credit_simulation")
                 reply = (
                     f"Mô phỏng phi tín dụng. Nhu cầu vốn 26 tuần đổi từ "
@@ -193,13 +202,16 @@ class AdvisoryService:
                 if optimization.payables_after_horizon:
                     reply += " Khoản chi dời ngoài 26 tuần vẫn phải thanh toán theo ngày mới."
             else:
-                diagnosis = self._diagnosis.diagnose(normalized)
+                diagnosis = tools.diagnose()
                 tool_runs.append("diagnosis")
                 reply = (
                     f"{fallback.narrate_diagnosis(diagnosis)}\n"
                     "Để mô phỏng, nêu mã hóa đơn và mức chiết khấu khi thu sớm, "
                     "mã khoản phải trả và số ngày giãn nợ, hoặc số vốn chủ bổ sung theo triệu đồng."
                 )
+        elif references:
+            action = "explain"
+            reply = "Có thể đối chiếu câu hỏi với các quy tắc của hệ thống bên dưới."
         else:
             action = "unknown"
             reply = (
@@ -217,7 +229,12 @@ class AdvisoryService:
 
         if check_consent is not None:
             check_consent()
-        trace = self._record_trace(
+        span = trace.get_current_span()
+        span.set_attribute("iuus.action", action)
+        span.set_attribute("iuus.mode", outcome.mode)
+        if outcome.fallback_reason:
+            span.set_attribute("iuus.fallback.reason", outcome.fallback_reason)
+        trace_record = self._record_trace(
             sme_id=normalized,
             question=masked_message,
             mode=outcome.mode,
@@ -237,7 +254,7 @@ class AdvisoryService:
             reply=sanitize_output(reply, NON_APPROVAL_DISCLAIMER),
             llm_used=outcome.llm_used,
             fallback_reason=outcome.fallback_reason,
-            trace_id=trace.trace_id if trace else None,
+            trace_id=trace_record.trace_id if trace_record else None,
             trace_mode=outcome.mode,
             trace_status=outcome.status,
             timed_out=outcome.timed_out,
@@ -247,14 +264,19 @@ class AdvisoryService:
             optimization=optimization,
             clarification=clarification,
             tool_runs=tool_runs,
+            references=references,
         )
 
+    @tracer.start_as_current_span(
+        "advisory.classify", record_exception=False, set_status_on_exception=False
+    )
     def _parse_question(
         self,
         masked_message: str,
         analysis: CaseCashflowAnalysis,
         preferred_id: str | None,
         previous: AdvisoryScenarioContext | None,
+        references: list[PolicyReference],
     ) -> _ParseOutcome:
         """Parse via LLM when configured; fall back deterministically with typed trace status."""
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
@@ -270,14 +292,13 @@ class AdvisoryService:
                 fallback_reason="not_configured",
             )
 
-        context = self._build_untrusted_context(analysis)
+        context = self._build_untrusted_context(analysis, previous, references)
         messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         for shot in FEW_SHOT_EXAMPLES:
             messages.append({"role": "user", "content": shot["user"]})
             messages.append({"role": "assistant", "content": shot["assistant"]})
-        messages.append(
-            {"role": "user", "content": f"CONTEXT:\n{context}\n\nCÂU HỎI RM: {masked_message}"}
-        )
+        question_json = json.dumps({"question": masked_message}, ensure_ascii=False)
+        messages.append({"role": "user", "content": f"CONTEXT:\n{context}\n\n{question_json}"})
 
         try:
             plan = AdvisoryPlan.model_validate(self._llm.complete_json(messages))
@@ -353,7 +374,11 @@ class AdvisoryService:
             )
 
     @staticmethod
-    def _build_untrusted_context(analysis: CaseCashflowAnalysis) -> str:
+    def _build_untrusted_context(
+        analysis: CaseCashflowAnalysis,
+        previous: AdvisoryScenarioContext | None,
+        references: list[PolicyReference],
+    ) -> str:
         repay_ids = (
             {s.record_id for s in analysis.top_option.repayment_sources}
             if analysis.top_option
@@ -369,8 +394,13 @@ class AdvisoryService:
             }
             for cand in analysis.stress_candidates
         ]
-        raw = "Danh sách ứng viên stress-test: " + json.dumps(
-            candidates_payload, ensure_ascii=False
+        raw = json.dumps(
+            {
+                "stress_candidates": candidates_payload,
+                "previous_scenario": previous.model_dump(exclude={"sme_id"}) if previous else None,
+                "policy_references": [reference.model_dump() for reference in references],
+            },
+            ensure_ascii=False,
         )
         return mark_untrusted(mask_pii_for_prompt(raw))
 
