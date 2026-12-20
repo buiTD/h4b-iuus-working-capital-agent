@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Sparkles } from "lucide-react";
 import CashflowChart from "../components/CashflowChart";
 import {
   api,
@@ -35,6 +35,8 @@ interface Props {
   onReview: (result: StressResult) => void;
   onScenarioViewed: (result: StressResult | null) => void;
   onComplete: () => void;
+  copilotOpen?: boolean;
+  onOpenCopilot?: () => void;
 }
 
 /** Signed delta; `higherIsBetter` decides whether an increase is shown as good or bad. */
@@ -84,7 +86,7 @@ function RepaymentTable({ result }: { result: StressResult }) {
   </details>;
 }
 
-export default function StressTest({ smeId, active, consented, onGoConsent, copilotResult, manualDraft, onReview, onScenarioViewed, onComplete }: Props) {
+export default function StressTest({ smeId, active, consented, onGoConsent, copilotResult, manualDraft, onReview, onScenarioViewed, onComplete, copilotOpen, onOpenCopilot }: Props) {
   const [candidates, setCandidates] = useState<string[]>([]);
   const [suggested, setSuggested] = useState<SuggestedScenario[]>([]);
   const [traces, setTraces] = useState<ScenarioTrace[]>([]);
@@ -242,6 +244,9 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
         step={5}
         title="Stress-test nguồn trả nợ"
         description="Giả định một khoản thu về chậm để xem khả năng trả nợ và khuyến nghị thay đổi thế nào."
+        actions={onOpenCopilot && consented && !copilotOpen ? (
+          <button type="button" onClick={onOpenCopilot}><Sparkles size={16} /> Chat với trợ lý AI</button>
+        ) : undefined}
       />
 
       <div className="card">

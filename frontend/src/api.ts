@@ -449,24 +449,97 @@ function detailToText(detail: unknown): string {
   return "";
 }
 
+/* ------------------------------------------------------------------------------------------
+ * Signed state tokens (serverless resilience).
+ *
+ * On Vercel each serverless instance has its own /tmp database, so consent or a review
+ * session recorded on one instance is unknown to the next one. The backend returns signed,
+ * PII-free tokens; the browser keeps them for this tab (sessionStorage) and sends them back
+ * so any instance can verify consent (X-H4B-Consent) and rebuild a review session
+ * (X-H4B-Review-State).
+ * ---------------------------------------------------------------------------------------- */
+export const CONSENT_HEADER = "X-H4B-Consent";
+export const REVIEW_STATE_HEADER = "X-H4B-Review-State";
+export const CONSENT_REQUIRED_EVENT = "h4b:consent-required";
+
+const CONSENT_KEY = (smeId: string) => `h4b.consent.${smeId.trim().toUpperCase()}`;
+const REVIEW_KEY = "h4b.review-states";
+let activeCase = "";
+
+function storageGet(key: string): string | null {
+  try { return window.sessionStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key: string, value: string | null) {
+  try {
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch { /* storage unavailable: tokens live only for this request cycle */ }
+}
+
+type ReviewStates = Record<string, { sme: string; token: string; at: number }>;
+function readReviewStates(): ReviewStates {
+  try { return JSON.parse(storageGet(REVIEW_KEY) ?? "{}") as ReviewStates; } catch { return {}; }
+}
+function rememberReviewState(session: { session_id?: unknown; sme_id?: unknown; state_token?: unknown }) {
+  if (typeof session.session_id !== "string" || typeof session.state_token !== "string") return;
+  const states = readReviewStates();
+  states[session.session_id] = { sme: String(session.sme_id ?? ""), token: session.state_token, at: Date.now() };
+  const recent = Object.entries(states).sort((a, b) => b[1].at - a[1].at).slice(0, 20);
+  storageSet(REVIEW_KEY, JSON.stringify(Object.fromEntries(recent)));
+}
+
+/** Tell the API client which case the RM is working on (its consent token is sent). */
+export function setActiveCase(smeId: string) { activeCase = smeId.trim().toUpperCase(); }
+export function consentToken(smeId: string): string | null { return storageGet(CONSENT_KEY(smeId)); }
+export function forgetConsent(smeId: string) { storageSet(CONSENT_KEY(smeId), null); }
+
+function stateHeaders(path: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const caseFromPath = /\/(SME[0-9A-Z_]+)(?:[/?]|$)/i.exec(path)?.[1] ?? /[?&]sme_id=([^&]+)/.exec(path)?.[1];
+  const smeId = decodeURIComponent(caseFromPath ?? activeCase).toUpperCase();
+  const consent = smeId ? consentToken(smeId) : null;
+  if (consent) headers[CONSENT_HEADER] = consent;
+  if (path.includes("/review/sessions")) {
+    const states = readReviewStates();
+    const sessionId = /\/review\/sessions\/([^/?]+)/.exec(path)?.[1];
+    const tokens = sessionId
+      ? [states[decodeURIComponent(sessionId)]?.token]
+      : Object.values(states).filter((item) => item.sme === smeId).sort((a, b) => b.at - a.at).slice(0, 5).map((item) => item.token);
+    const present = tokens.filter((token): token is string => Boolean(token));
+    if (present.length) headers[REVIEW_STATE_HEADER] = present.join(",");
+  }
+  return headers;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: { "Content-Type": "application/json", ...stateHeaders(path), ...(init?.headers ?? {}) },
   });
   if (!res.ok) {
     let detail = res.statusText;
     let code = "";
+    let smeId = "";
     try {
       const body = await res.json();
       code = typeof body.error === "string" ? body.error : "";
+      smeId = typeof body.sme_id === "string" ? body.sme_id : "";
       detail = detailToText(body.detail) || code || detail;
     } catch {
       /* keep statusText */
     }
+    if (res.status === 403 && code === "CONSENT_REQUIRED") {
+      // The token is expired/revoked or the instance restarted: let the app ask again.
+      const target = (smeId || activeCase).toUpperCase();
+      if (target) forgetConsent(target);
+      window.dispatchEvent(new CustomEvent(CONSENT_REQUIRED_EVENT, { detail: { smeId: target } }));
+    }
     throw new ApiError(res.status, code, detail);
   }
-  return res.json() as Promise<T>;
+  const data = (await res.json()) as T;
+  if (Array.isArray(data)) data.forEach((item) => item && typeof item === "object" && rememberReviewState(item));
+  else if (data && typeof data === "object") rememberReviewState(data as Record<string, unknown>);
+  return data;
 }
 
 export interface ConsentRecordOut {
@@ -476,9 +549,23 @@ export interface ConsentRecordOut {
   revoked: boolean;
 }
 
+export interface ConsentGrantOut extends ConsentRecordOut {
+  consent_token: string;
+  consent_token_expires_in: number;
+}
+
+export interface ConsentStatus {
+  sme_id: string;
+  granted_scopes: string[];
+  missing_scopes: string[];
+  all_granted: boolean;
+  any_revoked: boolean;
+  consent_mode: "store" | "token";
+}
+
 export const api = {
-  grantConsent: (smeId: string) =>
-    request("/api/v1/consent", {
+  grantConsent: async (smeId: string) => {
+    const record = await request<ConsentGrantOut>("/api/v1/consent", {
       method: "POST",
       body: JSON.stringify({
         sme_id: smeId,
@@ -486,13 +573,24 @@ export const api = {
         granted_by: "rm_demo",
         channel: "rm_ui",
       }),
-    }),
+    });
+    if (record.consent_token) storageSet(CONSENT_KEY(smeId), record.consent_token);
+    return record;
+  },
   listConsents: (smeId: string) =>
     request<ConsentRecordOut[]>(`/api/v1/consent/${smeId}`),
+  consentStatus: (smeId: string) =>
+    request<ConsentStatus>(`/api/v1/consent/${smeId}/status`),
   revokeConsent: (smeId: string, consentId: string) =>
     request(`/api/v1/consent/${smeId}/${consentId}/revoke`, { method: "POST", body: JSON.stringify({}) }),
-  revokeCaseConsents: (smeId: string) =>
-    request<{ revoked_count: number }>(`/api/v1/consent/${smeId}/revoke`, { method: "POST" }),
+  revokeCaseConsents: async (smeId: string) => {
+    // The token travels with this call so every instance records the revocation.
+    try {
+      return await request<{ revoked_count: number }>(`/api/v1/consent/${smeId}/revoke`, { method: "POST" });
+    } finally {
+      forgetConsent(smeId);
+    }
+  },
   forecast: (smeId: string) =>
     request<CashflowForecast>(`/api/v1/cashflow/forecast/${smeId}`),
   analyze: (smeId: string) => request<Analysis>(`/api/v1/cashflow/analyze/${smeId}`),
