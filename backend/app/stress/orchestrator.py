@@ -7,6 +7,7 @@ from pathlib import Path
 from app.cashflow.engine import CashflowAnalysisEngine
 from app.cashflow.models import CaseCashflowAnalysis, CashflowForecast, ProductOptionEvaluation
 from app.diagnosis.root_cause import DiagnosisEngine
+from app.formatting import fmt_int
 from app.stress.models import (
     DEFAULT_DELAY_PRESETS,
     AdjustmentSuggestion,
@@ -458,8 +459,8 @@ class StressTestOrchestrator:
                     AdjustmentSuggestion(
                         action="giam_so_tien_vay",
                         detail=(
-                            f"Giảm số tiền vay từ {base_top.amount_vnd:,} xuống tối đa "
-                            f"{max_safe:,} VND theo các khoản thu đã xác định. "
+                            f"Giảm số tiền vay từ {fmt_int(base_top.amount_vnd)} xuống tối đa "
+                            f"{fmt_int(max_safe)} VND theo các khoản thu đã xác định. "
                             "Cần xác nhận nguồn bù phần thiếu và chạy lại trước khi tư vấn."
                         ),
                         suggested_amount_vnd=max_safe,

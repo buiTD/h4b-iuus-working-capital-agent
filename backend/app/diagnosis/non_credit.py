@@ -10,6 +10,7 @@ from app.cashflow.engine import CashflowAnalysisEngine
 from app.cashflow.models import WeeklyBalance
 from app.db import get_readonly_connection, parse_int
 from app.diagnosis.models import DeferredPayable, OptimizeRequest, OptimizeResponse
+from app.formatting import fmt_int, fmt_pct
 from app.mocks.models import Provenance
 
 
@@ -104,7 +105,7 @@ class NonCreditOptimizer:
                 if lever.amount_vnd <= 0:
                     raise ValueError("Đòn bẩy vốn chủ cần amount_vnd > 0")
                 opening += lever.amount_vnd
-                applied.append(f"Bổ sung vốn chủ {lever.amount_vnd:,} VND vào số dư đầu kỳ")
+                applied.append(f"Bổ sung vốn chủ {fmt_int(lever.amount_vnd)} VND vào số dư đầu kỳ")
 
         after = self._engine.forecast(normalized, weekly_override=weekly, opening_override=opening)
         delta = after.funding_need_26w_vnd - baseline.funding_need_26w_vnd
@@ -171,7 +172,8 @@ class NonCreditOptimizer:
             )
             weekly[0]["thu_ky_vong_vnd"] = str(parse_int(weekly[0]["thu_ky_vong_vnd"]) + collected)
             applied.append(
-                f"Thu sớm {invoice_id}: {collected:,} VND về tuần 1 (chiết khấu {discount_pct:.0%})"
+                f"Thu sớm {invoice_id}: {fmt_int(collected)} VND về tuần 1 "
+                f"(chiết khấu {fmt_pct(discount_pct, 0)})"
             )
         return applied
 
@@ -220,5 +222,5 @@ class NonCreditOptimizer:
                 )
             else:
                 raise ValueError(f"Không đối chiếu được ngày thanh toán mới của {bill_id}")
-            applied.append(f"Dãn nợ {bill_id}: {remaining:,} VND dời sang {new_due}")
+            applied.append(f"Dãn nợ {bill_id}: {fmt_int(remaining)} VND dời sang {new_due}")
         return applied

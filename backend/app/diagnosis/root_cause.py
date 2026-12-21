@@ -16,6 +16,7 @@ from app.db import get_readonly_connection, parse_int
 from app.diagnosis.models import DiagnosisFinding, DiagnosisReport, NonCreditLever
 from app.diagnosis.non_credit import select_mappable_payments
 from app.diagnosis.pain_codes import assign_pain_codes
+from app.formatting import fmt_dec, fmt_int, fmt_pct
 from app.mocks.models import Provenance
 
 OUTFLOW_SPIKE_FACTOR = 1.5
@@ -71,7 +72,7 @@ class DiagnosisEngine:
                     title="Khách hàng chậm thanh toán",
                     detail=(
                         f"{len(overdue_ar)} hóa đơn quá hạn, tổng còn phải thu "
-                        f"{overdue_ar_total:,} VND."
+                        f"{fmt_int(overdue_ar_total)} VND."
                     ),
                     amount_vnd=overdue_ar_total,
                     evidence={
@@ -97,7 +98,7 @@ class DiagnosisEngine:
                     title="Khoản thu dự kiến đã quá ngày chốt",
                     detail=(
                         f"{len(late_buyers)} khách hàng có khoản thu dự kiến trước ngày đánh giá, "
-                        f"tổng {total:,} VND."
+                        f"tổng {fmt_int(total)} VND."
                     ),
                     amount_vnd=total,
                     evidence={"table": "accounts_receivable", "buyers": late_buyers},
@@ -115,7 +116,8 @@ class DiagnosisEngine:
                     severity="warning",
                     title="Nợ nhà cung cấp quá hạn",
                     detail=(
-                        f"{len(overdue_ap)} khoản phải trả quá hạn, tổng {overdue_ap_total:,} VND "
+                        f"{len(overdue_ap)} khoản phải trả quá hạn, "
+                        f"tổng {fmt_int(overdue_ap_total)} VND "
                         "đang tạo áp lực thanh toán gấp."
                     ),
                     amount_vnd=overdue_ap_total,
@@ -139,7 +141,8 @@ class DiagnosisEngine:
                         title="Đợt chi đột biến (nhập hàng/tồn kho)",
                         detail=(
                             f"{len(spikes)} tuần có chi vượt {OUTFLOW_SPIKE_FACTOR}x mức trung vị "
-                            f"({int(median_out):,} VND), vượt trội tổng {spike_total:,} VND."
+                            f"({fmt_int(int(median_out))} VND), "
+                            f"vượt trội tổng {fmt_int(spike_total)} VND."
                         ),
                         amount_vnd=spike_total,
                         evidence={
@@ -161,7 +164,8 @@ class DiagnosisEngine:
                     title="Lỗ vận hành mang tính cơ cấu",
                     detail=(
                         f"Biên gộp trừ chi phí vận hành/doanh thu = "
-                        f"{float(gross_delta * 100):.2f}%; {len(loss_months)} tháng EBITDA âm. "
+                        f"{fmt_dec(float(gross_delta * 100), 2)}%; "
+                        f"{len(loss_months)} tháng EBITDA âm. "
                         "Vay thêm có nguy cơ tài trợ cho lỗ vận hành tiếp diễn."
                     ),
                     amount_vnd=sum(-parse_int(r["ebitda_vnd"]) for r in loss_months),
@@ -181,7 +185,7 @@ class DiagnosisEngine:
                     title="Bút toán rút vốn chủ (kỹ thuật)",
                     detail=(
                         f"Phát hiện {parse_int(overdue_txn_stats[1])} bút toán rút vốn chủ, "
-                        f"tổng {withdrawn:,} VND. Đây là khoản bù trừ kỹ thuật (balancing) "
+                        f"tổng {fmt_int(withdrawn)} VND. Đây là khoản bù trừ kỹ thuật (balancing) "
                         "của bộ dữ liệu: được tách khỏi chẩn đoán chi phí vận hành và "
                         "không tính là nguyên nhân gây thiếu tiền."
                     ),
@@ -289,8 +293,9 @@ class DiagnosisEngine:
                     title="Thu sớm công nợ khách hàng",
                     description=(
                         f"Đàm phán thu sớm {len(collectible)} hóa đơn đối chiếu được, chiết khấu "
-                        f"thanh toán sớm {EARLY_COLLECTION_DISCOUNT_PCT:.0%}; thu về dự kiến "
-                        f"{discounted:,} VND."
+                        "thanh toán sớm "
+                        f"{fmt_pct(EARLY_COLLECTION_DISCOUNT_PCT, 0)}; thu về dự kiến "
+                        f"{fmt_int(discounted)} VND."
                     ),
                     potential_amount_vnd=discounted,
                     params={
@@ -308,7 +313,7 @@ class DiagnosisEngine:
                     title="Đàm phán dãn nợ nhà cung cấp",
                     description=(
                         f"Đề xuất dãn {AP_EXTENSION_DAYS} ngày cho {len(extendable)} khoản "
-                        f"phải trả chưa đến hạn, tổng {total:,} VND."
+                        f"phải trả chưa đến hạn, tổng {fmt_int(total)} VND."
                     ),
                     potential_amount_vnd=total,
                     params={
@@ -325,7 +330,7 @@ class DiagnosisEngine:
                     title="Bổ sung vốn chủ sở hữu",
                     description=(
                         "Nhập số vốn chủ doanh nghiệp có thể bổ sung. "
-                        f"Nhu cầu cơ sở là {amount:,} VND."
+                        f"Nhu cầu cơ sở là {fmt_int(amount)} VND."
                     ),
                     potential_amount_vnd=amount,
                 )

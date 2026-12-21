@@ -3,37 +3,25 @@
 from __future__ import annotations
 
 import csv
-import os
 from pathlib import Path
 
 import pytest
+from _real_data import SKIP_PRACTICE_REASON, locate_practice_csv, locate_real_db
 
 from app.cashflow.engine import CashflowAnalysisEngine
 
-DATA_ROOT = Path(__file__).resolve().parents[2] / "ai-working-capital-financing"
-DEFAULT_REAL_DB = DATA_ROOT / "data" / "working_capital.sqlite"
-DEFAULT_PRACTICE_CSV = DATA_ROOT / "practice_set" / "practice_t1_cashflow.csv"
-
 
 def _locate_practice_assets() -> tuple[Path, Path] | None:
-    env_db = os.environ.get("H4B_REAL_DATA_DB", "").strip()
-    db_path = Path(env_db).expanduser().resolve() if env_db else DEFAULT_REAL_DB
-    csv_candidates = [DEFAULT_PRACTICE_CSV]
-    if env_db:
-        sibling_csv = db_path.parent.parent / "practice_set" / "practice_t1_cashflow.csv"
-        csv_candidates.insert(0, sibling_csv)
-    csv_path = next((p for p in csv_candidates if p.exists()), None)
-    if not db_path.exists() or csv_path is None:
+    db_path = locate_real_db()
+    csv_path = locate_practice_csv("practice_t1_cashflow.csv", db_path)
+    if db_path is None or csv_path is None:
         return None
     return db_path, csv_path
 
 
 ASSETS = _locate_practice_assets()
 
-pytestmark = pytest.mark.skipif(
-    ASSETS is None,
-    reason="Real working_capital.sqlite or practice_t1_cashflow.csv not present locally.",
-)
+pytestmark = pytest.mark.skipif(ASSETS is None, reason=SKIP_PRACTICE_REASON)
 
 
 def test_matches_all_50_practice_cashflow_profiles() -> None:

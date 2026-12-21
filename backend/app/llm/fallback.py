@@ -8,6 +8,7 @@ from typing import Any
 
 from app.cashflow.models import CaseCashflowAnalysis
 from app.diagnosis.models import DiagnosisReport, OptimizeLeverRequest
+from app.formatting import fmt_int
 from app.llm.guardrails import (
     extract_invoice_tokens,
     extract_raw_delay_days_from_text,
@@ -199,21 +200,21 @@ def narrate_analysis(analysis: CaseCashflowAnalysis) -> str:
     lines = [
         f"Quyết định đề xuất: {analysis.decision}.",
         (
-            f"Nhu cầu vốn 26 tuần: {flow.funding_need_26w_vnd:,} VND "
-            f"(13 tuần đầu: {flow.funding_need_13w_vnd:,} VND); "
-            f"mức an toàn {flow.safety_buffer_vnd:,} VND; "
-            f"đáy số dư {flow.lowest_balance_vnd:,} VND tại tuần {flow.lowest_week}."
+            f"Nhu cầu vốn 26 tuần: {fmt_int(flow.funding_need_26w_vnd)} VND "
+            f"(13 tuần đầu: {fmt_int(flow.funding_need_13w_vnd)} VND); "
+            f"mức an toàn {fmt_int(flow.safety_buffer_vnd)} VND; "
+            f"đáy số dư {fmt_int(flow.lowest_balance_vnd)} VND tại tuần {flow.lowest_week}."
         ),
     ]
     if analysis.top_option:
         top = analysis.top_option
         sources = ", ".join(
-            f"{s.record_id} ({s.amount_vnd:,} VND, {s.expected_date})"
+            f"{s.record_id} ({fmt_int(s.amount_vnd)} VND, {s.expected_date})"
             for s in top.repayment_sources[:3]
         )
         lines.append(
-            f"Phương án dẫn đầu: {top.ma_san_pham} — {top.amount_vnd:,} VND, "
-            f"chi phí ước tính {top.estimated_cost_vnd or 0:,} VND. "
+            f"Phương án dẫn đầu: {top.ma_san_pham} — {fmt_int(top.amount_vnd)} VND, "
+            f"chi phí ước tính {fmt_int(top.estimated_cost_vnd or 0)} VND. "
             f"Nguồn trả nợ: {sources or 'chưa xác định'}."
         )
     if analysis.vpbank_alternative:
@@ -245,15 +246,15 @@ def narrate_stress_result(result: StressTestResponse) -> str:
             f"({sc.original_date} → {sc.revised_date})."
         ),
         (
-            f"Đáy số dư trước stress: {sc.base_lowest_balance_vnd:,} VND; "
-            f"sau stress: {result.stressed_analysis.forecast.lowest_balance_vnd:,} VND."
+            f"Đáy số dư trước stress: {fmt_int(sc.base_lowest_balance_vnd)} VND; "
+            f"sau stress: {fmt_int(result.stressed_analysis.forecast.lowest_balance_vnd)} VND."
         ),
     ]
     if result.comparison is not None:
         comp = result.comparison
         lines.append(
-            f"Nhu cầu vốn 26 tuần: {comp.baseline_funding_need_26w_vnd:,} VND → "
-            f"{comp.stressed_funding_need_26w_vnd:,} VND "
+            f"Nhu cầu vốn 26 tuần: {fmt_int(comp.baseline_funding_need_26w_vnd)} VND → "
+            f"{fmt_int(comp.stressed_funding_need_26w_vnd)} VND "
             f"(chênh lệch {comp.funding_need_26w_delta_vnd:+,} VND); "
             f"tuần âm đầu tiên: {comp.baseline_first_negative_week or 'không'} → "
             f"{comp.stressed_first_negative_week or 'không'}."
@@ -269,14 +270,14 @@ def narrate_stress_result(result: StressTestResponse) -> str:
     original = result.original_under_stress
     if result.repayment_broken and original and original.funding_gap_vnd:
         lines.append(
-            f"Giữ nguyên khoản vay sẽ còn thiếu {original.funding_gap_vnd:,} VND "
+            f"Giữ nguyên khoản vay sẽ còn thiếu {fmt_int(original.funding_gap_vnd)} VND "
             "so với nhu cầu vốn có tính dự phòng."
         )
     revised = result.recalculated_repayment
     if revised and result.stressed_top and result.stressed_top.ready:
         lines.append(
             f"Phương án tính lại đạt kiểm tra theo tuần với khoản vay "
-            f"{revised.principal_vnd:,} VND, tất toán dự kiến {revised.payoff_date}."
+            f"{fmt_int(revised.principal_vnd)} VND, tất toán dự kiến {revised.payoff_date}."
         )
     if result.risk_increased:
         lines.append("Rủi ro thanh khoản/nhu cầu vốn TĂNG dưới kịch bản chậm thu.")
@@ -287,13 +288,13 @@ def narrate_stress_result(result: StressTestResponse) -> str:
             result.affected_repayment_sources, key=lambda source: source.record_id != sc.invoice_id
         )
         for src in affected[:3]:
-            lines.append(f"- {src.record_id} ({src.amount_vnd:,} VND). {src.detail}")
+            lines.append(f"- {src.record_id} ({fmt_int(src.amount_vnd)} VND). {src.detail}")
 
     if result.non_credit_alternatives:
         lines.append("Phương án phi tín dụng ưu tiên (Vay ít hơn / Không vay):")
         for lever in result.non_credit_alternatives[:3]:
             lines.append(
-                f"- {lever.title} ({lever.potential_amount_vnd:,} VND): {lever.description}"
+                f"- {lever.title} ({fmt_int(lever.potential_amount_vnd)} VND): {lever.description}"
             )
 
     for suggestion in result.adjustments:

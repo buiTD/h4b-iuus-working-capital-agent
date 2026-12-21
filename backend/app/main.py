@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -223,14 +223,15 @@ def _build_customer_advisory(
             ),
             None,
         )
-        if session.status == "published"
+        if session.published_revision == revision_no
         else None
     )
+    exported_status = "published" if session.published_revision == revision_no else "approved"
 
     return CustomerAdvisoryOut(
         session_id=session.session_id,
         sme_id=session.sme_id,
-        status=session.status,  # type: ignore[arg-type]
+        status=exported_status,
         exported_revision_no=revision_no,
         revision_id=revision_id,
         approved_by=approve_entry.actor if approve_entry else session.created_by,
@@ -375,7 +376,11 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
-            content={"error": "REVIEW_WORKFLOW_ERROR", "detail": str(exc)},
+            content={
+                "error": "REVIEW_WORKFLOW_ERROR",
+                "reason_code": exc.reason_code,
+                "detail": str(exc),
+            },
         )
 
     @application.exception_handler(CrossCustomerAccessError)
@@ -1067,16 +1072,27 @@ def create_app(
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
-        """RM approves the current revision after verifying active consent."""
+        """RM approves the current revision after verifying active consent.
+
+        Missing credit-file documents do not block approval (the advisory lists them for
+        the SME), but they are written into the audit trail so the decision is traceable.
+        """
         store = get_review_store(request)
         session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
         require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
+        missing_docs = [
+            str(doc)
+            for doc in (session.current_payload.get("analysis") or {}).get(
+                "missing_credit_docs", []
+            )
+        ]
         return store.act(
             session_id.strip(),
             "approve",
             payload.actor,
             payload.reason,
             expected_sme_id=sme_id,
+            missing_documents=missing_docs,
         )
 
     @application.post(
@@ -1114,11 +1130,20 @@ def create_app(
         resolved_db: Annotated[Path, Depends(get_db_path)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
+        revision: Annotated[
+            Literal["current", "published"],
+            Query(
+                description=(
+                    "`current` (mặc định): revision hiện tại đã duyệt. `published`: bản đã "
+                    "gửi khách gần nhất, xem được cả khi RM đã mở revision nháp mới."
+                )
+            ),
+        ] = "current",
     ) -> CustomerAdvisoryOut:
         """Export the customer-facing advisory strictly from an approved/published revision."""
         store = get_review_store(request)
         session, rev_id, rev_no, note, rev_payload = store.get_approved_revision_for_export(
-            session_id.strip(), expected_sme_id=sme_id
+            session_id.strip(), expected_sme_id=sme_id, published=revision == "published"
         )
         consent_ids = collect_consent_ids(
             active_store, session.sme_id, ("core_banking", "cic", "e_invoice")

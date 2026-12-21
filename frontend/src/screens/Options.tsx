@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, fmtDate, Analysis, ChecklistItem, CreditFile } from "../api";
+import { api, fmtDate, fmtPct, Analysis, ChecklistItem, CreditFile, ProductOption } from "../api";
 import DecisionBanner from "../components/DecisionBanner";
 import { COVERAGE_BAND, DECISION, labelOf } from "../labels";
 import {
@@ -22,25 +22,35 @@ interface Props {
 }
 
 function pct(rate: number | null | undefined): string {
-  return rate ? `${(rate * 100).toFixed(2)}%/năm` : "—";
+  return rate ? `${fmtPct(rate, 2)}/năm` : "—";
 }
 
-function ChecklistGroup({ title, items }: { title: string; items: ChecklistItem[] }) {
+/** Feasibility label that never calls an option "feasible" when the case advises no loan
+ * or when the option has no repayment source attached. */
+function feasibility(option: ProductOption, noBorrow: boolean): string {
+  if (noBorrow) return "Không đề xuất (tham chiếu)";
+  if (option.repayment_sources.length === 0) return "Chưa gắn nguồn trả";
+  return option.ready ? "Đạt kiểm tra" : "Có điều kiện";
+}
+
+function ChecklistGroup({ title, items, bankRetrieved = false }: { title: string; items: ChecklistItem[]; bankRetrieved?: boolean }) {
   if (items.length === 0) return null;
   return (
     <div>
       <h4>{title}</h4>
       <ul className="doc-list">
         {items.map((c) => {
-          const state = c.source === "unknown" ? "unknown" : c.missing ? "missing" : "ok";
+          // A bank-retrieved item marked missing is not something the SME must supply:
+          // the bank pulls it under the recorded consent, so show it as pending retrieval.
+          const state = c.source === "unknown" ? "unknown" : c.missing ? (bankRetrieved ? "pending" : "missing") : "ok";
           return (
-            <li key={c.ma_ho_so} className={state}>
+            <li key={c.ma_ho_so} className={state === "pending" ? "unknown" : state}>
               <span className="doc-icon" aria-hidden="true">
-                {state === "ok" ? "✓" : state === "missing" ? "✕" : "?"}
+                {state === "ok" ? "✓" : state === "missing" ? "✕" : state === "pending" ? "↻" : "?"}
               </span>
               <span>{c.ten_ho_so}</span>
               <span className="doc-state">
-                {state === "ok" ? "Đủ" : state === "missing" ? "Thiếu" : "Chưa rõ"}
+                {state === "ok" ? "Đủ" : state === "missing" ? "Thiếu" : state === "pending" ? "Chờ ngân hàng truy xuất" : "Chưa rõ"}
               </span>
             </li>
           );
@@ -158,18 +168,18 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
 
           {top && peer && (
             <div className="card comparison-card">
-              <div className="card-head"><h3>So sánh trực tiếp</h3><span className="muted small">Kết quả sàng lọc</span></div>
+              <div className="card-head"><h3>So sánh trực tiếp</h3><span className="muted small">{noBorrow ? "Chỉ để tham chiếu, hồ sơ không đề xuất vay" : "Kết quả sàng lọc"}</span></div>
               <div className="table-wrap"><table className="table option-comparison">
                 <thead><tr><th>Tiêu chí</th><th>{top.ma_san_pham}<small>{top.nha_cung_cap}</small></th><th>{peer.ma_san_pham}<small>{peer.nha_cung_cap}</small></th></tr></thead>
                 <tbody>
                   <tr><th>Số tiền tài trợ</th><td><Money value={top.amount_vnd} /></td><td><Money value={peer.amount_vnd} /></td></tr>
-                  <tr><th>Phần nhu cầu được đáp ứng</th><td>{(top.coverage_ratio * 100).toFixed(1)}%</td><td>{(peer.coverage_ratio * 100).toFixed(1)}%</td></tr>
+                  <tr><th>Phần nhu cầu được đáp ứng</th><td>{fmtPct(top.coverage_ratio)}</td><td>{fmtPct(peer.coverage_ratio)}</td></tr>
                   <tr><th>Thời gian dùng vốn</th><td>{top.days_used ? top.days_used + " ngày" : "—"}</td><td>{peer.days_used ? peer.days_used + " ngày" : "—"}</td></tr>
                   <tr><th>Chi phí ước tính</th><td><Money value={top.estimated_cost_vnd} /></td><td><Money value={peer.estimated_cost_vnd} /></td></tr>
                   <tr><th>Chênh lệch chi phí</th><td>Mốc so sánh</td><td>{peer.estimated_cost_vnd !== null && top.estimated_cost_vnd !== null ? <Money value={peer.estimated_cost_vnd - top.estimated_cost_vnd} /> : "—"}</td></tr>
-                  <tr><th>Nguồn trả</th><td>{top.repayment_sources.length} nguồn</td><td>{peer.repayment_sources.length} nguồn</td></tr>
+                  <tr><th>Nguồn trả</th><td>{top.repayment_sources.length ? `${top.repayment_sources.length} nguồn` : "Chưa có"}</td><td>{peer.repayment_sources.length ? `${peer.repayment_sources.length} nguồn` : "Chưa có"}</td></tr>
                   <tr><th>Giải ngân kịp nhu cầu</th><td>{top.timely ? "Có" : "Chưa đạt"}</td><td>{peer.timely ? "Có" : "Chưa đạt"}</td></tr>
-                  <tr><th>Khả thi</th><td>{top.ready ? "Đạt kiểm tra" : "Có điều kiện"}</td><td>{peer.ready ? "Đạt kiểm tra" : "Có điều kiện"}</td></tr>
+                  <tr><th>Khả thi</th><td>{feasibility(top, noBorrow)}</td><td>{feasibility(peer, noBorrow)}</td></tr>
                 </tbody>
               </table></div>
             </div>
@@ -187,7 +197,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
                   </h3>
                   <span className="muted small">{top.nha_cung_cap}</span>
                 </div>
-                <div className="score" title="Điểm tham khảo 0–100">
+                <div className={`score${noBorrow ? " muted" : ""}`} title={noBorrow ? "Điểm sàng lọc sản phẩm, không phải đề xuất vay" : "Điểm tham khảo 0–100"}>
                   <strong>{top.score}</strong>
                   <span>/100</span>
                 </div>
@@ -209,7 +219,9 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
                 <dd>{top.payoff_date ? fmtDate(top.payoff_date) : "Chưa xác định"}</dd>
                 <dt>Trạng thái</dt>
                 <dd>
-                  {top.ready ? <span className="badge ok">Sẵn sàng</span> : <span className="badge warn">Có điều kiện</span>}
+                  {noBorrow || top.repayment_sources.length === 0
+                    ? <span className="badge warn">{feasibility(top, noBorrow)}</span>
+                    : top.ready ? <span className="badge ok">Sẵn sàng</span> : <span className="badge warn">Có điều kiện</span>}
                 </dd>
               </dl>
               <h4>Nguồn trả nợ</h4>
@@ -269,8 +281,10 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
 
           <div className="card">
             <div className="card-head">
-              <h3>Bảng xếp hạng phương án</h3>
-              <span className="muted small">{analysis.ranked_options.length} sản phẩm đạt điều kiện</span>
+              <h3>{noBorrow ? "Bảng xếp hạng tham chiếu" : "Bảng xếp hạng phương án"}</h3>
+              <span className="muted small">
+                {analysis.ranked_options.length} sản phẩm đạt điều kiện sản phẩm{noBorrow ? " · hồ sơ không đề xuất vay" : ""}
+              </span>
             </div>
             {analysis.ranked_options.length === 0 ? (
               <p className="muted">Không có sản phẩm nào đạt điều kiện.</p>
@@ -348,6 +362,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
                   <ChecklistGroup
                     title="Ngân hàng tự truy xuất (đã có consent)"
                     items={checklist.filter((c) => c.source === "bank_retrieved")}
+                    bankRetrieved
                   />
                   <ChecklistGroup
                     title="Khách hàng cần cung cấp"

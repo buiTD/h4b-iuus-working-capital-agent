@@ -3,35 +3,25 @@
 from __future__ import annotations
 
 import csv
-import os
 from pathlib import Path
 
 import pytest
+from _real_data import SKIP_PRACTICE_REASON, locate_practice_csv, locate_real_db
 
 from app.rules.appendix_a import ELIGIBLE_REASON, AppendixARuleEngine
 
-DATA_ROOT = Path(__file__).resolve().parents[2] / "ai-working-capital-financing"
-DEFAULT_REAL_DB = DATA_ROOT / "data" / "working_capital.sqlite"
-DEFAULT_PRACTICE_CSV = DATA_ROOT / "practice_set" / "practice_t1_eligibility.csv"
-
 
 def _locate_practice_assets() -> tuple[Path, Path] | None:
-    env_db = os.environ.get("H4B_REAL_DATA_DB", "").strip()
-    db_path = Path(env_db).expanduser().resolve() if env_db else DEFAULT_REAL_DB
-    csv_path = db_path.parent.parent / "practice_set" / DEFAULT_PRACTICE_CSV.name
-    if not csv_path.exists():
-        csv_path = DEFAULT_PRACTICE_CSV
-    if not db_path.exists() or not csv_path.exists():
+    db_path = locate_real_db()
+    csv_path = locate_practice_csv("practice_t1_eligibility.csv", db_path)
+    if db_path is None or csv_path is None:
         return None
     return db_path, csv_path
 
 
 ASSETS = _locate_practice_assets()
 
-pytestmark = pytest.mark.skipif(
-    ASSETS is None,
-    reason="Real working_capital.sqlite or practice_t1_eligibility.csv not present locally.",
-)
+pytestmark = pytest.mark.skipif(ASSETS is None, reason=SKIP_PRACTICE_REASON)
 
 
 def test_matches_all_684_practice_eligibility_pairs() -> None:

@@ -86,12 +86,27 @@ def sanitize_output(text: str, disclaimer: str) -> str:
 
 
 def validate_scenario_payload(
-    payload: dict[str, Any], allowed_invoice_ids: set[str]
+    payload: dict[str, Any],
+    allowed_invoice_ids: set[str] | list[str],
+    sme_id: str | None = None,
 ) -> tuple[str, int]:
-    """Validate an LLM-proposed stress scenario against the case's own invoices."""
+    """Validate an LLM-proposed stress scenario against the case's own invoices.
+
+    An invoice of the same case that is simply not a stress candidate gets an accurate
+    message (and the list to pick from) instead of "not part of this case".
+    """
     invoice_id = str(payload.get("invoice_id") or "").strip()
     delay_raw = payload.get("delay_days")
-    if invoice_id not in allowed_invoice_ids:
+    allowed = list(allowed_invoice_ids)
+    if invoice_id not in allowed:
+        same_case = bool(sme_id) and invoice_id.upper().startswith(f"AR-{str(sme_id).upper()}-")
+        if same_case:
+            options = ", ".join(sorted(allowed)) or "không có"
+            raise ValueError(
+                f"Hóa đơn {invoice_id} thuộc hồ sơ nhưng không nằm trong danh sách mô phỏng "
+                "được (chỉ gồm các khoản thu lớn nhất khớp với dòng thu dự báo của tuần). "
+                f"Chọn một trong: {options}."
+            )
         raise ValueError("Mã hóa đơn không thuộc hồ sơ đang phân tích")
     if type(delay_raw) is not int or not 1 <= delay_raw <= 28:
         raise ValueError("delay_days phải nằm trong khoảng 1 đến 28")

@@ -15,6 +15,7 @@ from opentelemetry import trace
 from app.cashflow.models import CaseCashflowAnalysis
 from app.config import NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import OptimizeRequest
+from app.formatting import fmt_int
 from app.llm import fallback
 from app.llm.client import (
     LLMCallError,
@@ -153,7 +154,7 @@ class AdvisoryService:
         if action == "stress_test":
             try:
                 parsed_invoice_id, parsed_delay_days = validate_scenario_payload(
-                    plan.model_dump(), set(candidate_ids)
+                    plan.model_dump(), candidate_ids, sme_id=normalized
                 )
             except ValueError as exc:
                 self._record_trace(
@@ -206,8 +207,8 @@ class AdvisoryService:
                 tool_runs.append("non_credit_simulation")
                 reply = (
                     f"Mô phỏng phi tín dụng. Nhu cầu vốn 26 tuần đổi từ "
-                    f"{optimization.funding_need_before_26w_vnd:,} VND thành "
-                    f"{optimization.funding_need_after_26w_vnd:,} VND. "
+                    f"{fmt_int(optimization.funding_need_before_26w_vnd)} VND thành "
+                    f"{fmt_int(optimization.funding_need_after_26w_vnd)} VND. "
                     f"Chênh lệch {optimization.delta_vnd:+,} VND. "
                     "RM cần xác nhận điều kiện với các bên trước khi áp dụng."
                 )

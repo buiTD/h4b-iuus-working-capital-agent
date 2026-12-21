@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -74,7 +75,20 @@ _ALLOWED_TRANSITIONS: dict[str, dict[str, set[str]]] = {
 
 
 class ReviewWorkflowError(ValueError):
-    """Raised when a review action violates the state machine or content guardrails."""
+    """Raised when a review action violates the state machine or content guardrails.
+
+    ``reason_code`` lets the UI pick an accurate title while the public error code
+    stays ``REVIEW_WORKFLOW_ERROR`` for API compatibility.
+    """
+
+    def __init__(self, message: str, reason_code: str = "INVALID_STATE") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
+def four_eyes_required() -> bool:
+    """Opt-in maker-checker: approver must differ from the RM who submitted."""
+    return os.environ.get("H4B_REVIEW_FOUR_EYES", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _now() -> str:
@@ -88,7 +102,8 @@ def _validate_and_scrub_text(text: str, field_label: str) -> str:
     if banned:
         raise ReviewWorkflowError(
             f"{field_label} chứa ngôn từ ngụ ý phê duyệt khoản vay bị cấm ('{banned}'). "
-            "Vui lòng diễn giải trung lập theo kết quả tư vấn."
+            "Vui lòng diễn giải trung lập theo kết quả tư vấn.",
+            reason_code="BANNED_PHRASE",
         )
     return redact_text_for_log(cleaned)
 
@@ -178,7 +193,9 @@ class ReviewStore:
                 "SELECT * FROM review_sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
             if row is None:
-                raise ReviewWorkflowError(f"Không tìm thấy phiên review '{session_id}'")
+                raise ReviewWorkflowError(
+                    f"Không tìm thấy phiên review '{session_id}'", reason_code="NOT_FOUND"
+                )
 
             actual_sme = str(row["sme_id"])
             if expected_sme_id is not None and actual_sme != expected_sme_id.strip():
@@ -388,6 +405,7 @@ class ReviewStore:
         expected_sme_id: str | None = None,
         analysis_payload: dict[str, Any] | None = None,
         scenario: dict[str, Any] | None = None,
+        missing_documents: list[str] | None = None,
     ) -> ReviewSessionOut:
         """Apply a state-machine action with mandatory audit logging."""
         session = self.get_session(session_id, expected_sme_id=expected_sme_id)
@@ -402,9 +420,38 @@ class ReviewStore:
         clean_note = _validate_and_scrub_text(note, "Ghi chú RM")
 
         if action == "return" and not clean_reason:
-            raise ReviewWorkflowError("Hành động 'return' bắt buộc ghi rõ lý do")
+            raise ReviewWorkflowError(
+                "Hành động 'return' bắt buộc ghi rõ lý do", reason_code="REASON_REQUIRED"
+            )
         if action == "publish" and session.approved_revision != session.current_revision:
             raise ReviewWorkflowError("Chỉ được xuất bản revision đã được RM duyệt (approved).")
+        if action == "approve" and four_eyes_required():
+            submitter = next(
+                (
+                    e.actor
+                    for e in reversed(session.audit_trail)
+                    if e.action == "submit" and e.revision_no == session.current_revision
+                ),
+                None,
+            )
+            if submitter and submitter.casefold() == clean_actor.casefold():
+                raise ReviewWorkflowError(
+                    "Người phê duyệt phải khác RM đã gửi duyệt (nguyên tắc bốn mắt).",
+                    reason_code="FOUR_EYES",
+                )
+        if action == "edit":
+            current_overrides = session.current_payload.get("overrides") or {}
+            if (overrides or {}) == current_overrides and not clean_note:
+                raise ReviewWorkflowError(
+                    "Chỉnh sửa không thay đổi số tiền, sản phẩm hay ghi chú "
+                    "nên không tạo revision.",
+                    reason_code="NO_CHANGE",
+                )
+        if action == "scenario_change" and scenario == session.current_payload.get("scenario"):
+            raise ReviewWorkflowError(
+                "Kịch bản stress giống revision hiện tại nên không tạo revision mới.",
+                reason_code="NO_CHANGE",
+            )
 
         new_status = sorted(allowed[session.status])[0]
         conn = self._connect()
@@ -416,6 +463,11 @@ class ReviewStore:
 
             if action == "approve":
                 approved_revision = revision_no
+                if missing_documents:
+                    acknowledged = "RM duyệt khi hồ sơ còn thiếu: " + "; ".join(missing_documents)
+                    audit_reason = (
+                        f"{audit_reason} · {acknowledged}" if audit_reason else acknowledged
+                    )
             elif action == "publish":
                 published_revision = revision_no
             elif action in {"edit", "scenario_change"}:
@@ -430,7 +482,9 @@ class ReviewStore:
                     if analysis_payload is not None:
                         base_payload["analysis"] = analysis_payload
                     base_payload["scenario"] = scenario
-                    base_payload["overrides"] = {}
+                    # Keep the RM's amount/product overrides: a new scenario must not
+                    # silently discard a figure the RM chose (the UI flags the gap).
+                    base_payload["overrides"] = dict(session.current_payload.get("overrides") or {})
                     rev_note = clean_reason or clean_note
 
                 conn.execute(
@@ -463,44 +517,75 @@ class ReviewStore:
             conn.close()
         return self.get_session(session_id)
 
+    @staticmethod
+    def customer_note_for(session: ReviewSessionOut, revision_no: int) -> str:
+        """Customer-facing RM note: the latest *edit* note up to ``revision_no``.
+
+        Scenario-change reasons are internal audit text and are never shown to the SME.
+        """
+        edit_revisions = {e.revision_no for e in session.audit_trail if e.action == "edit"}
+        notes = [
+            r.note
+            for r in session.revisions
+            if r.revision_no <= revision_no and r.revision_no in edit_revisions and r.note
+        ]
+        return notes[-1] if notes else ""
+
     def get_approved_revision_for_export(
-        self, session_id: str, expected_sme_id: str | None = None
+        self,
+        session_id: str,
+        expected_sme_id: str | None = None,
+        *,
+        published: bool = False,
     ) -> tuple[ReviewSessionOut, str, int, str, dict[str, Any]]:
-        """Return the approved/published revision strictly; block unapproved revisions."""
+        """Return the approved/published revision strictly; block unapproved revisions.
+
+        With ``published=True`` the last revision already sent to the SME is returned,
+        even if the RM has since opened a new draft revision.
+        """
         session = self.get_session(session_id, expected_sme_id=expected_sme_id)
-        if session.status not in {"approved", "published"}:
-            raise ReviewWorkflowError(
-                f"Chỉ được xuất bản tư vấn khi phiên ở trạng thái 'approved' hoặc 'published' "
-                f"(hiện tại: '{session.status}')."
-            )
-        if (
-            session.approved_revision is None
-            or session.approved_revision != session.current_revision
-        ):
-            raise ReviewWorkflowError(
-                "Revision hiện tại chưa được RM phê duyệt sau khi chỉnh sửa/đổi kịch bản."
-            )
+        if published:
+            if session.published_revision is None:
+                raise ReviewWorkflowError(
+                    "Phiên này chưa gửi bản tư vấn nào cho khách hàng.", reason_code="NOT_PUBLISHED"
+                )
+            target_revision = session.published_revision
+        else:
+            if session.status not in {"approved", "published"}:
+                raise ReviewWorkflowError(
+                    "Chỉ được xuất bản tư vấn khi phiên ở trạng thái 'approved' hoặc "
+                    f"'published' (hiện tại: '{session.status}')."
+                )
+            if (
+                session.approved_revision is None
+                or session.approved_revision != session.current_revision
+            ):
+                raise ReviewWorkflowError(
+                    "Revision hiện tại chưa được RM phê duyệt sau khi chỉnh sửa/đổi kịch bản."
+                )
+            target_revision = session.approved_revision
 
         conn = self._connect()
         try:
             rev_row = conn.execute(
                 "SELECT revision_id, revision_no, note, payload "
                 "FROM review_revisions WHERE session_id = ? AND revision_no = ?",
-                (session_id, session.approved_revision),
+                (session_id, target_revision),
             ).fetchone()
         finally:
             conn.close()
 
         if rev_row is None:
             raise ReviewWorkflowError(
-                f"Không tìm thấy dữ liệu revision {session.approved_revision} "
-                f"của phiên '{session_id}'."
+                f"Không tìm thấy dữ liệu revision {target_revision} của phiên '{session_id}'.",
+                reason_code="NOT_FOUND",
             )
+        rev_no = int(rev_row["revision_no"])
         return (
             session,
             str(rev_row["revision_id"]),
-            int(rev_row["revision_no"]),
-            str(rev_row["note"]),
+            rev_no,
+            self.customer_note_for(session, rev_no),
             json.loads(str(rev_row["payload"])),
         )
 
