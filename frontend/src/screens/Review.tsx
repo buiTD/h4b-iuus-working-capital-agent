@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, CustomerAdvisory, fmtDate, ReviewConfirmations, ReviewSession } from "../api";
+import { api, CustomerAdvisory, fmtDate, NonCreditPlan, ReviewConfirmations, ReviewSession } from "../api";
 import { AUDIT_ACTION, DECISION, labelOf, REVIEW_STATUS, textOf } from "../labels";
 import {
   EmptyState,
@@ -14,6 +14,7 @@ import {
 
 interface Props {
   smeId: string;
+  fundingPlan: NonCreditPlan | null;
   sessionId: string | null;
   onSession: (id: string | null) => void;
   onGoConsent: () => void;
@@ -67,7 +68,7 @@ function Pipeline({ status }: { status: Status }) {
   );
 }
 
-export default function Review({ smeId, sessionId, onSession, onGoConsent, scenarioDraft, onPublished, onDirtyChange }: Props) {
+export default function Review({ smeId, fundingPlan, sessionId, onSession, onGoConsent, scenarioDraft, onPublished, onDirtyChange }: Props) {
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [advisory, setAdvisory] = useState<CustomerAdvisory | null>(null);
   const [actor, setActor] = useState("rm_demo");
@@ -163,7 +164,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
     if (!session) throw new Error("Chưa có phiên để phê duyệt.");
     return api.approveSession(sid, smeId, actorName, session.current_revision, confirmations);
   });
-  const create = wrap("create", "Đã tạo phiên review mới.", () => api.createSession(smeId, actorName, scenarioDraft));
+  const create = wrap("create", "Đã tạo phiên review mới.", () => api.createSession(smeId, actorName, scenarioDraft, fundingPlan));
   const act = (action: string, done: string) =>
     wrap(action, done, () => api.act(sid, action, actorName, reason, smeId));
   const publish = wrap("publish", "Đã chốt bản tư vấn. Bản này sẵn sàng để chia sẻ.", () => {
@@ -202,6 +203,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
   };
 
   const status = session?.status;
+  const changedPlan = !!session && JSON.stringify(fundingPlan) !== JSON.stringify(session.current_payload.scenario?.non_credit ?? null);
   const can = (key: string) => !!status && CAN[key].includes(status) && !busy && !!actorName;
   const previewed = !!advisory && advisory.exported_revision_no === session?.current_revision;
   const label = (key: string, text: string) => (busy === key ? <Spinner label="Đang xử lý..." /> : text);
@@ -212,6 +214,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
   const docs = session?.current_payload.analysis?.missing_credit_docs ?? [];
   const advisoryDecision = advisory?.decision;
   const hasLoanAdvice = advisoryDecision === "conditional_financing" || advisoryDecision === "partial_financing";
+  const advisedLoan = hasLoanAdvice ? advisory?.recommended_product : null;
   const unsaved = Boolean(editAmount.trim() || editNote.trim() || scenarioDirty || scenarioReason.trim() || reason.trim());
 
   useEffect(() => {
@@ -258,6 +261,9 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
       </div>
 
       {scenarioDraft && !session && <Notice tone="info" title="Kịch bản đã chọn">{scenarioDraft.invoice_id} chậm {scenarioDraft.delay_days} ngày sẽ được đưa vào phiên mới.</Notice>}
+      {changedPlan && <Notice tone="info" title="Phiên đang mở dùng dự báo khác">
+        Chọn <strong>Tạo phiên mới</strong> để duyệt theo phương án đang xem. Phiên này vẫn lưu theo giả định đã chọn khi tạo.
+      </Notice>}
       {toast && <div role="status"><Notice tone="ok" title={toast} /></div>}
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
 
@@ -310,12 +316,15 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
               <Metric
                 label="Kịch bản stress"
                 value={
-                  session.current_payload.scenario
+                  session.current_payload.scenario?.invoice_id
                     ? `${session.current_payload.scenario.invoice_id} +${session.current_payload.scenario.delay_days} ngày`
                     : "Cơ sở (không stress)"
                 }
               />
             </div>
+            {!!session.current_payload.analysis?.non_credit_actions?.length && <><h4>Giả định phi tín dụng của phiên</h4><ul className="bullet-list">
+              {session.current_payload.analysis.non_credit_actions.map((action) => <li key={action}>{action}</li>)}
+            </ul></>}
 
             {forecast && <div className="forecast-funding">
               <div><span>Nhu cầu 26 tuần</span><strong><Money value={forecast.funding_need_26w_vnd} /></strong></div>
@@ -478,7 +487,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
                 />
               </label>
               <div className="actions">
-                <button type="button" onClick={applyScenario} disabled={!can("edit") || !delayValid}>
+                <button type="button" onClick={applyScenario} disabled={!can("edit") || !delayValid || changedPlan}>
                   {label("scenario", "Áp dụng kịch bản")}
                 </button>
               </div>
@@ -514,19 +523,29 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
                 <Metric label="Thâm hụt thực tế" value={<Money value={advisory.factual_deficit_vnd} />} />
                 <Metric label="Vùng đệm an toàn" value={<Money value={advisory.safety_buffer_vnd} />} />
               </div>
-              {hasLoanAdvice && advisory.recommended_product && (
-                <p>
-                  Sản phẩm đề xuất: <strong>{advisory.recommended_product.ten_san_pham}</strong> (
-                  {advisory.recommended_product.ma_san_pham}) ·{" "}
-                  <strong>
-                    <Money value={advisory.recommended_product.amount_vnd} />
-                  </strong>
-                </p>
-              )}
-              {advisory.recommended_product?.risk_note && !advisory.recommended_product.ready &&
-                <p className="muted small">{advisory.recommended_product.risk_note}</p>}
+              {advisory.decision_rationale && <p>{advisory.decision_rationale}</p>}
+              {!!advisory.non_credit_actions?.length && <><h4>Giả định để giảm nhu cầu vay</h4><ul className="bullet-list">
+                {advisory.non_credit_actions.map((action) => <li key={action}>{action}</li>)}
+              </ul></>}
+              {advisedLoan && <>
+                <h4>{advisedLoan.ten_san_pham}</h4>
+                <div className="metrics">
+                  <Metric label="Số tiền đề xuất" value={<Money value={advisedLoan.amount_vnd} />} />
+                  <Metric label="Tổng chi phí ước tính" value={advisedLoan.estimated_cost_vnd == null ? "Cần tính lại" : <Money value={advisedLoan.estimated_cost_vnd} />} />
+                  <Metric label="Dự kiến giải ngân" value={advisedLoan.draw_date ? fmtDate(advisedLoan.draw_date) : "Chưa xác nhận"} />
+                  <Metric label="Dự kiến tất toán" value={advisedLoan.payoff_date ? fmtDate(advisedLoan.payoff_date) : "Chưa xác nhận"} />
+                </div>
+                {advisedLoan.days_used != null && <p className="muted small">Thời gian sử dụng vốn ước tính {advisedLoan.days_used} ngày.</p>}
+                {advisedLoan.risk_note && <Notice tone="warn" title="Rủi ro cần kiểm tra">{advisedLoan.risk_note}</Notice>}
+              </>}
               {hasLoanAdvice && advisory.repayment_sources.length > 0 && <><h4>Nguồn trả nợ</h4><ul className="item-list compact">
-                {advisory.repayment_sources.map((source) => <li key={source.record_id}><span>{source.record_id}</span><Money value={source.amount_vnd} /></li>)}
+                {advisory.repayment_sources.map((source) => <li key={source.record_id}>
+                  <span>{source.record_id} · Dự kiến thu {fmtDate(source.expected_date)}</span>
+                  <Money value={source.amount_vnd} />
+                </li>)}
+              </ul></>}
+              {!!advisory.customer_next_steps?.length && <><h4>Việc cần làm tiếp</h4><ul className="bullet-list">
+                {advisory.customer_next_steps.map((step) => <li key={step}>{step}</li>)}
               </ul></>}
               {advisory.rm_note && (
                 <blockquote className="quote">

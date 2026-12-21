@@ -111,8 +111,11 @@ def test_review_session_continues_on_another_instance(
     a, b = instances
     consent = {"X-H4B-Consent": _grant(a)}
 
+    plan = {"levers": [{"lever": "von_chu", "amount_vnd": 20_000_000}]}
     created = a.post(
-        "/api/v1/review/sessions", json={"sme_id": SME, "created_by": "rm_an"}, headers=consent
+        "/api/v1/review/sessions",
+        json={"sme_id": SME, "created_by": "rm_an", "non_credit": plan},
+        headers=consent,
     ).json()
     session_id = created["session_id"]
     state = created["state_token"]
@@ -130,6 +133,8 @@ def test_review_session_continues_on_another_instance(
         headers={**consent, "X-H4B-Review-State": state},
     ).json()
     assert submitted["status"] == "in_review"
+    created_flow = created["current_payload"]["analysis"]["forecast"]
+    assert submitted["current_payload"]["analysis"]["forecast"] == created_flow
 
     # Back to A with B's newer token: A catches up instead of replaying old state.
     approved = a.post(
@@ -155,6 +160,7 @@ def test_review_session_continues_on_another_instance(
     )
     assert advisory.status_code == 200
     assert advisory.json()["exported_revision_no"] == 1
+    assert advisory.json()["non_credit_actions"]
 
 
 def test_review_state_token_still_requires_consent(

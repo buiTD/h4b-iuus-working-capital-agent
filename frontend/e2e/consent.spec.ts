@@ -55,6 +55,21 @@ test.describe("Consent gate (BR-12, UC-06)", () => {
     await page.getByRole("button", { name: "So sánh với phương án vay" }).click();
     await expect(page.getByRole("heading", { name: "Bảng xếp hạng phương án" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Nhu cầu vốn trước và sau mô phỏng" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Khi nào nên ưu tiên VPBank?" })).toBeVisible();
+    const recalculated = page.waitForResponse((res) =>
+      res.url().endsWith("/cashflow/evaluate/SME0009") && res.request().method() === "POST");
+    await page.getByRole("button", { name: "Áp dụng và tính lại phương án vay" }).click();
+    const comparison = await (await recalculated).json();
+    expect(comparison.forecast.funding_need_26w_vnd).toBeLessThan(5_306_000_000);
+    const checkedStress = page.waitForResponse((res) =>
+      res.url().endsWith("/stress-test/SME0009") && res.request().method() === "POST");
+    await goStep(page, "Stress-test");
+    await page.getByRole("button", { name: "+14 ngày", exact: true }).click();
+    const stress = await (await checkedStress).json();
+    expect(stress.comparison.baseline_funding_need_26w_vnd).toBe(comparison.forecast.funding_need_26w_vnd);
+    await page.getByRole("button", { name: /Chuyển duyệt kịch bản \+14 ngày/ }).click();
+    await page.getByRole("button", { name: "Tạo phiên review" }).click();
+    await expect(page.getByRole("heading", { name: "Giả định phi tín dụng của phiên" })).toBeVisible();
     await expect(page.locator(".top-consent")).toHaveText("Đã cấp quyền");
     await expectNoConsentError(page);
   });

@@ -1119,6 +1119,96 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "cashflow"
+        ],
+        "summary": "Evaluate Confirmed Non Credit",
+        "description": "Recalculate the financing decision under the RM-selected non-credit assumptions.",
+        "operationId": "evaluate_confirmed_non_credit_api_v1_cashflow_evaluate__sme_id__post",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCashflowAnalysis"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/diagnosis/{sme_id}": {
@@ -1431,6 +1521,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/OptimizeRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3177,6 +3284,16 @@
                 "type": "null"
               }
             ]
+          },
+          "non_credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3664,6 +3781,40 @@
                 "type": "null"
               }
             ]
+          },
+          "screening_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreeningCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "non_credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "non_credit_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Non Credit Actions"
+          },
+          "deferred_payables": {
+            "items": {
+              "$ref": "#/components/schemas/DeferredPayable"
+            },
+            "type": "array",
+            "title": "Deferred Payables"
           },
           "missing_credit_docs": {
             "items": {
@@ -4471,8 +4622,7 @@
           },
           "repayment_sources": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/RepaymentSource"
             },
             "type": "array",
             "title": "Repayment Sources"
@@ -4519,6 +4669,25 @@
             },
             "type": "array",
             "title": "Available Documents"
+          },
+          "decision_rationale": {
+            "type": "string",
+            "title": "Decision Rationale",
+            "default": ""
+          },
+          "customer_next_steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Customer Next Steps"
+          },
+          "non_credit_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Non Credit Actions"
           },
           "provenance": {
             "$ref": "#/components/schemas/Provenance"
@@ -5338,7 +5507,7 @@
           "lever"
         ],
         "title": "OptimizeLeverRequest",
-        "description": "One selected non-credit lever with its parameters."
+        "description": "One selected non-credit lever and its assumptions."
       },
       "OptimizeRequest": {
         "properties": {
@@ -5355,8 +5524,7 @@
         "required": [
           "levers"
         ],
-        "title": "OptimizeRequest",
-        "description": "Set of non-credit levers the RM/SME agrees to simulate."
+        "title": "OptimizeRequest"
       },
       "OptimizeResponse": {
         "properties": {
@@ -5428,6 +5596,16 @@
           },
           "forecast_after": {
             "$ref": "#/components/schemas/CashflowForecast"
+          },
+          "non_credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "provenance": {
             "$ref": "#/components/schemas/Provenance"
@@ -5831,6 +6009,16 @@
             "type": "string",
             "title": "Reason Gap",
             "default": ""
+          },
+          "improvement_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VPBankConditions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "risk_note": {
             "type": "string",
@@ -6353,6 +6541,16 @@
               }
             ],
             "title": "Delay Days"
+          },
+          "non_credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -6772,6 +6970,41 @@
         "title": "ScenarioTraceOut",
         "description": "Persisted trace of an AI advisory / stress-scenario attempt (PII-masked)."
       },
+      "ScreeningCounts": {
+        "properties": {
+          "products_in_scope": {
+            "type": "integer",
+            "title": "Products In Scope"
+          },
+          "appendix_a_passed": {
+            "type": "integer",
+            "title": "Appendix A Passed"
+          },
+          "sizing_passed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sizing Passed"
+          },
+          "repayment_ready": {
+            "type": "integer",
+            "title": "Repayment Ready"
+          }
+        },
+        "type": "object",
+        "required": [
+          "products_in_scope",
+          "appendix_a_passed",
+          "sizing_passed",
+          "repayment_ready"
+        ],
+        "title": "ScreeningCounts"
+      },
       "StressComparison": {
         "properties": {
           "baseline_lowest_balance_vnd": {
@@ -6978,6 +7211,16 @@
             "maximum": 28.0,
             "minimum": 1.0,
             "title": "Delay Days"
+          },
+          "non_credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -7412,6 +7655,64 @@
         ],
         "title": "VNDAccountSummary",
         "description": "VND payment account summary from Core Banking."
+      },
+      "VPBankConditions": {
+        "properties": {
+          "cost_reduction_to_rank_first_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Reduction To Rank First Vnd"
+          },
+          "target_cost_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Cost Vnd"
+          },
+          "deadline_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline From"
+          },
+          "deadline_through": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Through"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blockers"
+          }
+        },
+        "type": "object",
+        "title": "VPBankConditions",
+        "description": "Comparable cost ceiling and the deadline window in a what-if comparison."
       },
       "ValidationError": {
         "properties": {

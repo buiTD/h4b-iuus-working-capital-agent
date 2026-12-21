@@ -1,4 +1,4 @@
-"""BRD Section 9.1: verify the five mandatory demo cases on the real dataset."""
+"""Verify the four submission cases and the supplementary SME1339 case."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import pytest
 from _real_data import SKIP_DB_REASON, locate_real_db
 
 from app.cashflow.engine import CashflowAnalysisEngine
+from app.cashflow.models import OptimizeLeverRequest, OptimizeRequest
 from app.stress.orchestrator import StressTestOrchestrator
 
 REAL_DB_PATH = locate_real_db()
@@ -39,6 +40,12 @@ def test_sme0009_extended_profitable_ready_mb_wc(engine: CashflowAnalysisEngine)
     assert alt.amount_vnd == top.amount_vnd
     cost_delta = (alt.estimated_cost_vnd or 0) - (top.estimated_cost_vnd or 0)
     assert abs(cost_delta - 33_000_000) < 500_000
+    conditions = alt.improvement_conditions
+    assert conditions is not None
+    assert conditions.cost_reduction_to_rank_first_vnd == cost_delta
+    assert conditions.target_cost_vnd == top.estimated_cost_vnd
+    assert conditions.deadline_from == "2026-12-11"
+    assert conditions.deadline_through == "2026-12-12"
     assert "Tờ khai thuế 12 tháng gần nhất" in result.missing_credit_docs
 
 
@@ -56,6 +63,29 @@ def test_sme0009_late_receipt_requires_resizing_the_same_product() -> None:
         "dieu_chinh_phuong_an",
         "yeu_cau_dat_coc",
     }
+
+
+def test_sme0009_owner_funds_resize_options_and_stress(engine: CashflowAnalysisEngine) -> None:
+    plan = OptimizeRequest(levers=[OptimizeLeverRequest(lever="von_chu", amount_vnd=500_000_000)])
+    adjusted = engine.analyze("SME0009", non_credit=plan)
+    assert adjusted.forecast.funding_need_26w_vnd == 4_806_000_000
+    assert adjusted.top_option and adjusted.top_option.amount_vnd == 4_806_000_000
+    assert REAL_DB_PATH is not None
+    delayed = StressTestOrchestrator(REAL_DB_PATH).run(
+        "SME0009", "AR-SME0009-0055", 14, baseline=adjusted
+    )
+    assert delayed.comparison.baseline_funding_need_26w_vnd == 4_806_000_000
+    assert delayed.comparison.stressed_funding_need_26w_vnd == 5_535_000_000
+    assert delayed.stressed_analysis.non_credit == plan
+
+    covered = engine.analyze(
+        "SME0009",
+        non_credit=OptimizeRequest(
+            levers=[OptimizeLeverRequest(lever="von_chu", amount_vnd=6_000_000_000)]
+        ),
+    )
+    assert covered.decision == "no_action"
+    assert covered.top_option is None
 
 
 def test_sme1091_short_gap_vpbank_fact_ready(engine: CashflowAnalysisEngine) -> None:
@@ -116,6 +146,10 @@ def test_sme1305_household_defer_when_cost_exceeds_recovery(
     # D11: P-VPB-LIMIT unused 40.6m is below the 50m floor.
     limit = next(o for o in result.ineligible_options if o.ma_san_pham == "P-VPB-LIMIT")
     assert limit.first_rule_id == "D11"
+    assert result.screening_counts is not None
+    assert result.screening_counts.appendix_a_passed == 3
+    assert result.screening_counts.sizing_passed == 2
+    assert result.screening_counts.repayment_ready == 0
     checklist = {c.ma_ho_so: c for c in result.checklist}
     assert checklist["to_khai_thue"].missing is True
     assert checklist["to_khai_thue"].source == "customer_supplied"

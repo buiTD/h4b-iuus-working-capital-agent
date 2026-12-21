@@ -42,9 +42,12 @@ class CaseTools:
             span.set_attribute("iuus.tool.completed", True)
             return result
 
-    def analyze(self) -> CaseCashflowAnalysis:
+    def analyze(self, non_credit: OptimizeRequest | None = None) -> CaseCashflowAnalysis:
         return self._run(
-            "advisory.analyze", lambda: CashflowAnalysisEngine(self._db_path).analyze(self._sme_id)
+            "advisory.analyze",
+            lambda: CashflowAnalysisEngine(self._db_path).analyze(
+                self._sme_id, non_credit=non_credit
+            ),
         )
 
     def stress(

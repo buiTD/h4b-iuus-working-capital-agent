@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.cashflow.models import OptimizeRequest, RepaymentSource
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.mocks.models import Provenance
 
@@ -19,6 +20,7 @@ class ReviewSessionCreate(BaseModel):
     created_by: str = Field(min_length=1, max_length=100)
     invoice_id: str | None = None
     delay_days: int | None = Field(default=None, ge=1, le=28)
+    non_credit: OptimizeRequest | None = None
 
 
 class ReviewActionRequest(BaseModel):
@@ -131,10 +133,13 @@ class CustomerAdvisoryOut(BaseModel):
     factual_deficit_vnd: int
     safety_buffer_vnd: int
     recommended_product: dict[str, Any] | None = None
-    repayment_sources: list[dict[str, Any]] = Field(default_factory=list)
+    repayment_sources: list[RepaymentSource] = Field(default_factory=list)
     vpbank_alternative: dict[str, Any] | None = None
     scenario_applied: dict[str, Any] | None = None
     rm_note: str = ""
     missing_documents: list[str] = Field(default_factory=list)
     available_documents: list[str] = Field(default_factory=list)
+    decision_rationale: str = ""
+    customer_next_steps: list[str] = Field(default_factory=list)
+    non_credit_actions: list[str] = Field(default_factory=list)
     provenance: Provenance

@@ -8,6 +8,7 @@ import {
   fmtVndFull,
   Analysis,
   CashflowForecast,
+  NonCreditPlan,
   RepaymentBreakdown,
   ScenarioTrace,
   StressPresetResult,
@@ -27,6 +28,7 @@ import {
 
 interface Props {
   smeId: string;
+  fundingPlan: NonCreditPlan | null;
   active: boolean;
   consented: boolean;
   onGoConsent: () => void;
@@ -86,7 +88,7 @@ function RepaymentTable({ result }: { result: StressResult }) {
   </details>;
 }
 
-export default function StressTest({ smeId, active, consented, onGoConsent, copilotResult, manualDraft, onReview, onScenarioViewed, onComplete, copilotOpen, onOpenCopilot }: Props) {
+export default function StressTest({ smeId, fundingPlan, active, consented, onGoConsent, copilotResult, manualDraft, onReview, onScenarioViewed, onComplete, copilotOpen, onOpenCopilot }: Props) {
   const [candidates, setCandidates] = useState<string[]>([]);
   const [suggested, setSuggested] = useState<SuggestedScenario[]>([]);
   const [traces, setTraces] = useState<ScenarioTrace[]>([]);
@@ -103,7 +105,7 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
   const refreshContext = async (targetSme: string, ticket: number) => {
     try {
       const [suggestions, recentTraces] = await Promise.allSettled([
-        api.suggestedScenarios(targetSme),
+        fundingPlan ? Promise.resolve([]) : api.suggestedScenarios(targetSme),
         api.advisoryTraces(targetSme, 8),
       ]);
       if (!guard.isCurrent(ticket)) return;
@@ -138,7 +140,7 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
   useEffect(() => { onScenarioViewed(consented ? result : null); }, [result, consented, onScenarioViewed]);
 
   useEffect(() => {
-    if (!consented) return;
+    if (!consented || fundingPlan) return;
     let active = true;
     void api.forecast(smeId).then((value) => {
       if (active) setBaseline(value);
@@ -146,7 +148,7 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
       if (active) setBaseline(null);
     });
     return () => { active = false; };
-  }, [smeId, consented]);
+  }, [smeId, consented, fundingPlan]);
 
   useEffect(() => {
     if (!copilotResult || !consented) return;
@@ -182,8 +184,9 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
     setError(null);
     setLoading("candidates");
     try {
-      const analysis: Analysis = await api.analyze(smeId);
+      const analysis: Analysis = await api.analyze(smeId, fundingPlan);
       if (!guard.isCurrent(ticket)) return;
+      if (fundingPlan) setBaseline(analysis.forecast);
       const ids = analysis.stress_candidates.map((c) => c.record_id);
       setCandidates(ids);
       setInvoiceId((current) => ids.includes(current) ? current : ids[0] ?? "");
@@ -202,7 +205,7 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
     setError(null);
     setPresets(null);
     try {
-      const data = await api.stressTest(smeId, targetInvoice, targetDays);
+      const data = await api.stressTest(smeId, targetInvoice, targetDays, fundingPlan);
       if (guard.isCurrent(ticket)) { setResult(data); onComplete(); }
     } catch (e) {
       if (guard.isCurrent(ticket)) {
@@ -219,7 +222,7 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
     setLoading("presets");
     setError(null);
     try {
-      const data = await api.stressPresets(smeId, invoiceId || undefined);
+      const data = await api.stressPresets(smeId, invoiceId || undefined, fundingPlan);
       if (!guard.isCurrent(ticket)) return;
       setPresets(data);
       const selectedPreset = data.results.find((item) => item.scenario.delay_days === days) ?? data.results[0];
@@ -248,6 +251,9 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
           <button type="button" onClick={onOpenCopilot}><Sparkles size={16} /> Chat với trợ lý AI</button>
         ) : undefined}
       />
+      {fundingPlan && <Notice tone="info" title="Stress-test theo phương án phi tín dụng đã chọn">
+        Mức so sánh trước khi khoản thu về chậm đã tính các thay đổi được xác nhận.
+      </Notice>}
 
       <div className="card">
         <div className="card-head">

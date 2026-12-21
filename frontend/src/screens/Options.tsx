@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, fmtDate, fmtPct, Analysis, ChecklistItem, CreditFile, OptimizeResponse, ProductOption } from "../api";
+import { api, fmtDate, fmtPct, Analysis, ChecklistItem, CreditFile, NonCreditPlan, OptimizeResponse, ProductOption } from "../api";
 import DecisionBanner from "../components/DecisionBanner";
 import { COVERAGE_BAND, DECISION, labelOf } from "../labels";
 import {
@@ -20,6 +20,8 @@ interface Props {
   onGoConsent: () => void;
   onResult: (result: Analysis) => void;
   nonCreditContext: OptimizeResponse | null;
+  fundingPlan: NonCreditPlan | null;
+  onFundingPlan: (plan: NonCreditPlan | null) => void;
   onClearNonCredit: () => void;
 }
 
@@ -62,7 +64,7 @@ function ChecklistGroup({ title, items, bankRetrieved = false }: { title: string
   );
 }
 
-export default function Options({ smeId, consented, onGoConsent, onResult, nonCreditContext, onClearNonCredit }: Props) {
+export default function Options({ smeId, consented, onGoConsent, onResult, nonCreditContext, fundingPlan, onFundingPlan, onClearNonCredit }: Props) {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [creditFile, setCreditFile] = useState<CreditFile | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -75,7 +77,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
     setError(null);
     setCreditFile(null);
     try {
-      const result = await api.analyze(smeId);
+      const result = await api.analyze(smeId, fundingPlan);
       if (!guard.isCurrent(ticket)) return;
       setAnalysis(result);
       onResult(result);
@@ -106,17 +108,22 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
     setError(null);
     setLoading(false);
     if (consented) void run();
-  }, [smeId, consented]);
+  }, [smeId, consented, fundingPlan]);
 
   const top = analysis?.top_option ?? null;
   const needDelta = nonCreditContext
     ? nonCreditContext.funding_need_after_26w_vnd - nonCreditContext.funding_need_before_26w_vnd
     : 0;
   const alt = analysis?.vpbank_alternative ?? null;
+  const improvement = alt?.improvement_conditions;
+  const screening = analysis?.screening_counts;
   const checklist = analysis?.checklist ?? [];
   const peer = alt ?? analysis?.ranked_options.find((option) => option.ma_san_pham !== top?.ma_san_pham);
   const noBorrow = analysis?.decision === "do_not_borrow_structural" || analysis?.decision === "defer_and_restructure"
-    || analysis?.decision === "no_feasible_credit" || analysis?.decision === "no_action" || analysis?.decision === "monitor_buffer";
+    || analysis?.decision === "no_feasible_credit" || analysis?.decision === "no_action" || analysis?.decision === "monitor_buffer"
+    || analysis?.decision === "insufficient_evidence";
+  const pendingPlan = nonCreditContext?.non_credit;
+  const samePlan = pendingPlan && JSON.stringify(pendingPlan) === JSON.stringify(fundingPlan);
 
   return (
     <section className="screen">
@@ -130,6 +137,14 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
           </button>
         }
       />
+      {fundingPlan && (
+        <Notice tone="info" title="Đang xét theo phương án phi tín dụng đã chọn">
+          Nhu cầu vốn, bảng xếp hạng và stress-test dùng cùng giả định.
+          <button type="button" className="btn-secondary btn-sm" disabled={loading} onClick={() => onFundingPlan(null)}>
+            Dùng lại dự báo cơ sở
+          </button>
+        </Notice>
+      )}
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}
       {!analysis && !loading && error === null && (
         <EmptyState title="Chưa có đánh giá">
@@ -179,7 +194,12 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
                   {needDelta !== 0 && <strong><Money value={Math.abs(needDelta)} /></strong>}
                 </div>
               </div>
-              <p className="muted small">Bảng phương án vay bên dưới dùng nhu cầu cơ sở. Dùng số sau mô phỏng để đối chiếu nếu các giả định có thể thực hiện.</p>
+              <p className="muted small">{samePlan
+                ? "Các phương án vay bên dưới đã được tính lại theo kết quả mô phỏng này."
+                : "Chỉ áp dụng khi đã xác nhận các khoản thu, chi hoặc vốn bổ sung có thể thực hiện."}</p>
+              {pendingPlan && !samePlan && <button type="button" disabled={loading} onClick={() => onFundingPlan(pendingPlan)}>
+                Áp dụng và tính lại phương án vay
+              </button>}
             </div>
           )}
           {analysis.structural_gate?.rm_review_required && (
@@ -293,6 +313,25 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
                 <Money value={alt.estimated_cost_vnd} /> · Lãi suất {pct(alt.annual_rate)}
               </p>
               {alt.reason_gap && <p className="muted">{alt.reason_gap}</p>}
+              {improvement && (
+                <div className="comparison-conditions">
+                  <h4>Khi nào nên ưu tiên VPBank?</h4>
+                  <ul className="bullet-list">
+                    {improvement.cost_reduction_to_rank_first_vnd !== null && (
+                      <li>Nếu tổng chi phí giảm ít nhất <strong><Money value={improvement.cost_reduction_to_rank_first_vnd} /></strong>, còn tối đa <Money value={improvement.target_cost_vnd} />. Giả định lịch giải ngân, số tiền và khả năng trả nợ giữ nguyên.</li>
+                    )}
+                    {improvement.deadline_from && improvement.deadline_through && (
+                      <li>Nếu cần vốn {improvement.deadline_from === improvement.deadline_through
+                        ? <>ngày <strong>{fmtDate(improvement.deadline_from)}</strong></>
+                        : <>từ <strong>{fmtDate(improvement.deadline_from)}</strong> đến <strong>{fmtDate(improvement.deadline_through)}</strong></>}, VPBank có thể kịp giải ngân sớm hơn. Kiểm tra lại dòng tiền theo hạn chi mới.</li>
+                    )}
+                    {improvement.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
+                    {!improvement.blockers.length && improvement.cost_reduction_to_rank_first_vnd === null && !improvement.deadline_from && (
+                      <li>Chưa có điều kiện về chi phí hoặc thời hạn đủ để đưa phương án này lên trước.</li>
+                    )}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
 
@@ -305,9 +344,13 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
             <div className="card-head">
               <h3>{noBorrow ? "Bảng xếp hạng tham chiếu" : "Bảng xếp hạng phương án"}</h3>
               <span className="muted small">
-                {analysis.ranked_options.length} sản phẩm đạt điều kiện sản phẩm{noBorrow ? " · hồ sơ không đề xuất vay" : ""}
+                {analysis.ranked_options.length} phương án được xếp hạng{noBorrow ? " · hồ sơ không đề xuất vay" : ""}
               </span>
             </div>
+            {screening && <p className="muted small">
+              {screening.products_in_scope} trong phạm vi · {screening.appendix_a_passed} qua Appendix A · {screening.sizing_passed ?? "Chưa chạy"} qua kiểm tra số tiền và kỳ hạn · {screening.repayment_ready} đủ điều kiện dòng tiền và trả nợ
+            </p>}
+            <p className="muted small">Điểm chỉ để tham khảo. Thứ tự ưu tiên khả năng trả nợ, kịp hạn chi, phần thiếu vốn còn lại, chi phí, ngày có thể giải ngân và mã sản phẩm.</p>
             {analysis.ranked_options.length === 0 ? (
               <p className="muted">Không có sản phẩm nào đạt điều kiện.</p>
             ) : (
@@ -321,7 +364,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
                       <th className="num">Số tiền</th>
                       <th className="num">Chi phí</th>
                       <th>Mức đáp ứng</th>
-                      <th className="num">Điểm</th>
+                      <th className="num">Điểm tham khảo</th>
                       <th>Sẵn sàng</th>
                     </tr>
                   </thead>
