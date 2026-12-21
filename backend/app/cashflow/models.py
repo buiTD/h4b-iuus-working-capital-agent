@@ -21,6 +21,27 @@ class WeeklyBalance(BaseModel):
     balance_vnd: int
 
 
+class OptimizeLeverRequest(BaseModel):
+    """One selected non-credit lever and its assumptions."""
+
+    lever: Literal["thu_som_cong_no", "dan_no_ncc", "von_chu"]
+    invoice_ids: list[str] = Field(default_factory=list)
+    discount_pct: float = Field(default=0.02, ge=0.0, le=0.2)
+    bill_ids: list[str] = Field(default_factory=list)
+    extra_days: int = Field(default=14, ge=1, le=90)
+    amount_vnd: int = Field(default=0, ge=0)
+
+
+class OptimizeRequest(BaseModel):
+    levers: list[OptimizeLeverRequest] = Field(min_length=1)
+
+
+class DeferredPayable(BaseModel):
+    bill_id: str
+    amount_vnd: int
+    revised_due_date: str
+
+
 class CashflowForecast(BaseModel):
     """26-week Reference Cash Position output separating factual deficit and buffer."""
 
@@ -103,6 +124,23 @@ class RepaymentSource(BaseModel):
 CoverageBand = Literal["shortlist", "partial", "insufficient", "none"]
 
 
+class VPBankConditions(BaseModel):
+    """Comparable cost ceiling and the deadline window in a what-if comparison."""
+
+    cost_reduction_to_rank_first_vnd: int | None = None
+    target_cost_vnd: int | None = None
+    deadline_from: str | None = None
+    deadline_through: str | None = None
+    blockers: list[str] = Field(default_factory=list)
+
+
+class ScreeningCounts(BaseModel):
+    products_in_scope: int
+    appendix_a_passed: int
+    sizing_passed: int | None
+    repayment_ready: int
+
+
 class ProductOptionEvaluation(BaseModel):
     """Sizing, timing, pricing, and post-payoff feasibility for a single product."""
 
@@ -131,6 +169,7 @@ class ProductOptionEvaluation(BaseModel):
     ready: bool = False
     score: int = 0
     reason_gap: str = ""
+    improvement_conditions: VPBankConditions | None = None
     risk_note: str
     coverage_band: CoverageBand = "none"
     beyond_catalogue_tenor: bool = False
@@ -167,6 +206,10 @@ class CaseCashflowAnalysis(BaseModel):
     ranked_options: list[ProductOptionEvaluation]
     ineligible_options: list[ProductOptionEvaluation]
     vpbank_alternative: ProductOptionEvaluation | None
+    screening_counts: ScreeningCounts | None = None
+    non_credit: OptimizeRequest | None = None
+    non_credit_actions: list[str] = Field(default_factory=list)
+    deferred_payables: list[DeferredPayable] = Field(default_factory=list)
     missing_credit_docs: list[str]
     stress_candidates: list[RepaymentSource]
     scenario: ScenarioResult | None = None

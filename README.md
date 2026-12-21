@@ -28,7 +28,7 @@ h4b-wc-agent/
 │       └── security/               # PII masking & quản lý Consent theo từng sme_id
 ├── docs/                           # api-specification.md (D7), prompt-engineering.md (D8), pain-code-rules.md
 ├── frontend/                       # React + Vite + TS: 6 màn hình RM (dashboard → review)
-├── scripts/                        # e2e_demo.py: kiểm chứng 5 tình huống demo qua API thật
+├── scripts/                        # e2e_demo.py: bốn hồ sơ demo và một hồ sơ kiểm thử bổ sung
 ├── tests/                          # Unit tests, API integration tests, real-dataset smoke tests
 ├── .env.example                    # Mẫu biến môi trường (copy thành .env, không commit .env)
 ├── .editorconfig
@@ -43,7 +43,7 @@ h4b-wc-agent/
 ### Yêu cầu
 * **Python 3.11+**
 * **Git**
-* Bộ dữ liệu `working_capital.sqlite` của BTC đặt **ngoài repo Git** (ví dụ `../ai-working-capital-financing/data/working_capital.sqlite`).
+* Bản demo dùng dữ liệu mô phỏng BTC đi kèm repo tại `backend/data/working_capital.sqlite`. Hai CSV đối chiếu 50 hồ sơ và 684 cặp sản phẩm nằm trong `practice_set` của BTC.
 
 ### Bước 1: Tạo virtual environment & cài đặt dependencies
 
@@ -69,7 +69,7 @@ pip install -e ".[dev]"
 ```powershell
 Copy-Item .env.example .env
 # Chỉnh H4B_DATA_DB trong .env nếu đường dẫn dataset khác mặc định:
-# H4B_DATA_DB=..\ai-working-capital-financing\data\working_capital.sqlite
+# H4B_DATA_DB=backend/data/working_capital.sqlite
 ```
 
 **macOS / Linux:**
@@ -78,7 +78,7 @@ cp .env.example .env
 # Sửa H4B_DATA_DB trong .env trỏ tới file working_capital.sqlite thực tế
 ```
 
-> **Lưu ý:** File `.env` và mọi file `*.sqlite` đều được `.gitignore` chặn tuyệt đối để tránh rò rỉ cấu hình hoặc đẩy dataset 73 MB lên GitHub.
+> Repo chứa đúng database mô phỏng dùng để demo. `.env` và SQLite sinh ra cho consent, phiên duyệt và nhật ký thao tác được bỏ qua.
 
 ---
 
@@ -163,7 +163,7 @@ Script dùng `SME0009`, đo p50/p95 và tỷ lệ lỗi qua consent, chẩn đo�
 dự báo, đánh giá và stress-test thủ công. Bài đo không gọi LLM. Có thể trỏ đến
 proxy loopback cổng 8000 khi hai backend độc lập đang chạy.
 
-Bộ test (`frontend/e2e/`) kiểm tra consent, tối ưu phi tín dụng rồi chuyển bước, 5 tình huống demo theo BRD, stress-test với trợ lý ở 1440/1280/1024px và luồng duyệt lại sau khi sửa. Khi tải lại trang, hệ thống kiểm tra lại quyền trước khi khôi phục hồ sơ và màn hình. Bộ test chặn 5xx và các phản hồi 403 ngoài dự kiến. CI chạy job `e2e-playwright`.
+Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ bổ sung. Các bài kiểm tra bao phủ consent, áp dụng phi tín dụng xuyên suốt so sánh và duyệt, trợ lý ở 1440/1280/1024px và luồng duyệt lại sau khi sửa. Khi tải lại trang, hệ thống kiểm tra quyền trước khi khôi phục hồ sơ và màn hình. CI chạy job `e2e-playwright`.
 
 ---
 
@@ -187,8 +187,9 @@ Bộ test (`frontend/e2e/`) kiểm tra consent, tối ưu phi tín dụng rồi 
 
 ## 6. Kiến trúc & Nguyên tắc tuân thủ (Mục 6.4 Đề bài)
 
-* **Đối chiếu phi tín dụng:** RM có thể đưa kết quả mô phỏng sang màn so sánh trong cùng phiên làm việc. Mức nhu cầu mô phỏng hiển thị cạnh nhu cầu cơ sở. Xếp hạng tín dụng và stress-test vẫn dùng dự báo cơ sở.
+* **Phương án phi tín dụng:** RM thấy nhu cầu cơ sở và nhu cầu còn lại cạnh nhau. Sau khi RM chọn áp dụng giả định, hệ thống tính lại số tiền, xếp hạng, stress-test và bản tư vấn trên cùng dòng tiền. Khoản chi dời ra ngoài 26 tuần vẫn phải thanh toán và cần thêm dữ liệu để kết luận.
 * **Xác nhận trước khi duyệt:** API yêu cầu số phiên bản hiện tại và ba xác nhận của RM về số tiền/nguồn trả, rủi ro/hồ sơ và nội dung dự kiến tư vấn. Bản sửa phải được xác nhận lại. Sau khi duyệt, RM xem trước rồi chốt đúng phiên bản tư vấn để chia sẻ.
+* **Bản tư vấn cho khách hàng:** nêu số tiền, chi phí ước tính, ngày giải ngân và tất toán, ngày thu của từng nguồn trả cùng hồ sơ cần bổ sung. Nếu RM sửa số tiền, lịch trả và chi phí cũ được bỏ để RM xác minh lại.
 
 * **Read-only Dataset (`H4B_DATA_DB`):** mọi truy vấn đều mở SQLite với `?mode=ro`, đảm bảo không làm sai lệch dữ liệu gốc.
 * **Consent bắt buộc & Cách ly theo `sme_id`:** tất cả endpoint mock (`cic`, `core-banking`, `e-invoice`) đều kiểm tra `ConsentStore` theo đúng cặp `(sme_id, scope)`. Consent của SME này không bao giờ mở quyền cho SME khác.
@@ -208,20 +209,20 @@ Bộ test (`frontend/e2e/`) kiểm tra consent, tối ưu phi tín dụng rồi 
 
 ### Limitations
 * Chấm điểm phương án (`score` 0–100) theo trọng số của `recommendation-logic.md`; thành phần "điểm kỳ hạn" được định nghĩa là mức sử dụng kỳ hạn `min(1, days_used/tenor)` vì tài liệu tham chiếu không quy định công thức con.
-* Thứ tự xếp hạng phương án vẫn theo tiêu chí deterministic (ready → timely → residual → chi phí → tốc độ); `score` hiển thị tham khảo cho RM.
+* `score` là điểm tham khảo. Hệ thống xếp hạng lần lượt theo khả năng thực hiện, kịp hạn chi, thiếu hụt còn lại, tổng chi phí, ngày giải ngân sớm nhất và mã sản phẩm. Appendix A kiểm tra điều kiện sản phẩm. D11/D12 kiểm tra tiếp số tiền và kỳ hạn của phương án.
 * Trợ lý điều phối mô phỏng, giải thích, tối ưu hoặc hỏi lại. Khi yêu cầu có cả mô phỏng và tìm nguyên nhân, hệ thống chạy lần lượt hai công cụ. Dữ liệu hồ sơ trong demo là dữ liệu mô phỏng. Buyer Payment Reliability nằm ở Roadmap sau MVP.
-* [Đối chiếu 10 bước xây AI agent](docs/prompt-engineering.md#9-đối-chiếu-10-bước-xây-ai-agent) ghi rõ cách chạy MCP local, truy xuất quy tắc, theo dõi bằng OpenTelemetry và đo prompt caching.
+* [Đánh giá trợ lý và cấu hình kỹ thuật](docs/prompt-engineering.md) ghi kết quả chạy model thật và fallback, cách chạy MCP local, theo dõi bằng OpenTelemetry và đo prompt caching.
 * [Cấu hình model và chi phí demo Stress-test](docs/stress-test-provider.md) ghi rõ cách bật DeepSeek cho phân loại câu hỏi, hạn mức, chế độ dự phòng và kế hoạch dùng Gemini cho chatbot.
 
-### Testing 5 Tình huống Demo (đã chạy end-to-end trên dataset thật, kiểm chứng lại theo BRD 16/12/2026)
-* [x] **Tình huống 1 — `SME0009` (thi_truong, nhánh 4b):** nhu cầu 5,306 tỷ; 5/14 phương án qua Appendix A; top `P-MB-WC` **ready** (5,306 tỷ, 124 ngày dùng vốn, chi phí 229,2 triệu, điểm 75); VPBank alternative `P-VPB-REV` (chi phí 262,2 triệu, cao hơn 33,0 triệu, điểm 73) kèm reason_gap; quyết định `conditional_financing`.
+### Bốn hồ sơ demo chính
+* [x] **`SME0009` (toàn thị trường):** MB và VPBank cùng đáp ứng 5,306 tỷ, dùng vốn 124 ngày. `P-VPB-REV` cần giảm tổng chi phí ít nhất 32.964.070 đồng về 229.195.941 đồng để xếp trước khi các yếu tố khác giữ nguyên. Ở mức hòa chi phí, VPBank có ngày có thể giải ngân sớm hơn. Nếu SME cần vốn ngày 11–12/12/2026, RM có thể ưu tiên kiểm tra phương án VPBank theo hạn chi mới.
   * Demo hóa đơn `AR-SME0009-0055` chậm 14 ngày, ngày thu chuyển từ 26/12/2026 sang 09/01/2027. Nhu cầu vốn tăng lên **6,035 tỷ đồng**. Khoản vay gốc thiếu **729 triệu đồng** so với nhu cầu có tính dự phòng. Cùng sản phẩm được tính lại ở mức 6,035 tỷ đồng và đạt kiểm tra theo tuần. Tại tuần trả ngày 28/04/2027, số dư dự kiến sau gốc và 260,7 triệu đồng chi phí là khoảng 1,462 tỷ đồng, cao hơn mức dự phòng 345,848 triệu đồng. Các khoản thu được liệt kê đã nằm trong dự báo. RM cần xác minh lịch thu chi và hồ sơ trước khi tư vấn.
   * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn. So sánh kết quả mới, bấm **Áp dụng kịch bản +21 ngày** rồi chuyển đúng kịch bản sang bước RM duyệt.
-* [x] **Tình huống 2 — `SME1091` (chi_vpbank, nhánh 3):** chỉ xét sản phẩm VPBank; top `P-VPB-FACT` **ready** (4,035 tỷ, 54 ngày, chi phí 97,9 triệu, điểm 81); thiếu đăng ký kinh doanh + tờ khai thuế.
+* [x] **`SME1091` (chỉ VPBank):** bao thanh toán `P-VPB-FACT` đáp ứng 4,035 tỷ trong 54 ngày với chi phí 97,9 triệu. Các phương án 500 triệu có chi phí tuyệt đối thấp hơn nhưng để lại hơn 3,5 tỷ nhu cầu. RM có thể thử thu sớm, giãn chi hoặc vốn chủ trước khi đánh giá lại.
 * [x] **Tình huống 3 — `SME0007` (thi_truong, nhánh 4a):** biên gộp 15,24% < chi phí vận hành/doanh thu 25,14%, EBITDA âm 12/12 tháng → `do_not_borrow_structural` dù 6/14 sản phẩm qua Appendix A và đủ 5 giấy tờ chung — eligibility không đồng nghĩa affordability.
   * [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure`. Mô phỏng thu sớm mặc định với chiết khấu 2% làm nhu cầu tăng lên 1,535 tỷ. RM có thể thử giãn khoản chi hoặc bổ sung vốn chủ. `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).
-* [x] **Tình huống 5 — `SME1339` (hộ kinh doanh thiếu BCTC, nhánh 3):** `bctc = thieu` không bị loại tự động; định cỡ theo sao kê VND + hóa đơn điện tử; `P-VPB-OD-HDDT` **ready** (279 triệu, 58 ngày); BCTC và sao kê được gắn nhãn thiếu trong checklist tách bank/customer.
-* [x] Cả 5 tình huống chạy đủ flow: consent → diagnosis (P01–P16) → analyze (decision branch) → stress presets (+7/+14/+28) → advisory chat → review (submit → approve → publish) — script `scripts/e2e_demo.py`, kết quả `FAILURES: none`.
+
+**Kiểm thử bổ sung:** `SME1339` kiểm tra trường hợp hộ kinh doanh thiếu BCTC vẫn có thể được đánh giá qua hóa đơn điện tử. `scripts/e2e_demo.py` chạy bốn hồ sơ chính và hồ sơ bổ sung. `scripts/evaluate_advisory.py` đo khả năng xử lý hội thoại của AI và đối chiếu kết quả với thao tác thủ công.
 
 ### Tính năng bổ sung theo BRD 16/12/2026
 * **Decision matrix 13w/26w (BR-02):** mọi hồ sơ được phân nhánh 1/2/3/4a/4b kèm hành động bắt buộc và định hướng kỳ hạn (nhánh 3: 45–180 ngày; nhánh 4b: 270–365 ngày), hiển thị ở Decision Banner trên UI.

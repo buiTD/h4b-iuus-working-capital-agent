@@ -100,6 +100,13 @@ export interface ProductOption {
   ready: boolean;
   score: number;
   reason_gap: string;
+  improvement_conditions?: {
+    cost_reduction_to_rank_first_vnd: number | null;
+    target_cost_vnd: number | null;
+    deadline_from: string | null;
+    deadline_through: string | null;
+    blockers: string[];
+  } | null;
   risk_note: string;
   coverage_band: "shortlist" | "partial" | "insufficient" | "none";
   beyond_catalogue_tenor: boolean;
@@ -122,6 +129,14 @@ export interface Analysis {
   ranked_options: ProductOption[];
   ineligible_options: ProductOption[];
   vpbank_alternative: ProductOption | null;
+  screening_counts?: {
+    products_in_scope: number;
+    appendix_a_passed: number;
+    sizing_passed: number | null;
+    repayment_ready: number;
+  } | null;
+  non_credit?: NonCreditPlan | null;
+  non_credit_actions?: string[];
   missing_credit_docs: string[];
   stress_candidates: RepaymentSource[];
   scenario: {
@@ -188,8 +203,11 @@ export interface DiagnosisReport {
   anchor_buyers: number;
 }
 
+export type NonCreditPlan = { levers: Record<string, unknown>[] };
+
 export interface OptimizeResponse {
   sme_id: string;
+  non_credit?: NonCreditPlan | null;
   funding_need_before_26w_vnd: number;
   funding_need_after_26w_vnd: number;
   reduction_vnd: number;
@@ -397,9 +415,9 @@ export interface ReviewSession {
   published_revision: number | null;
   audit_trail: AuditEntry[];
   current_payload: {
-    analysis?: { top_option?: ProductOption | null; decision?: string; forecast?: CashflowForecast; missing_credit_docs?: string[] };
+    analysis?: { top_option?: ProductOption | null; decision?: string; forecast?: CashflowForecast; missing_credit_docs?: string[]; non_credit_actions?: string[] };
     overrides?: { amount_vnd?: number; ma_san_pham?: string };
-    scenario?: { invoice_id: string; delay_days: number } | null;
+    scenario?: { invoice_id?: string; delay_days?: number; non_credit?: NonCreditPlan } | null;
   };
 }
 
@@ -425,17 +443,15 @@ export interface CustomerAdvisory {
   factual_deficit_vnd: number;
   safety_buffer_vnd: number;
   recommended_product: (ProductOption & { original_amount_vnd?: number | null }) | null;
-  repayment_sources: {
-    record_id: string;
-    due_date: string;
-    amount_vnd: number;
-    kind: string;
-  }[];
+  repayment_sources: RepaymentSource[];
   vpbank_alternative: ProductOption | null;
   scenario_applied: { invoice_id: string; delay_days: number } | null;
   rm_note: string;
   missing_documents: string[];
   available_documents: string[];
+  decision_rationale?: string;
+  customer_next_steps?: string[];
+  non_credit_actions?: string[];
   disclaimer: string;
 }
 
@@ -632,28 +648,32 @@ export const api = {
   },
   forecast: (smeId: string) =>
     request<CashflowForecast>(`/api/v1/cashflow/forecast/${smeId}`),
-  analyze: (smeId: string) => request<Analysis>(`/api/v1/cashflow/analyze/${smeId}`),
+  analyze: (smeId: string, plan?: NonCreditPlan | null) => plan
+    ? request<Analysis>(`/api/v1/cashflow/evaluate/${smeId}`, {
+        method: "POST", body: JSON.stringify(plan),
+      })
+    : request<Analysis>(`/api/v1/cashflow/analyze/${smeId}`),
   diagnosis: (smeId: string) => request<DiagnosisReport>(`/api/v1/diagnosis/${smeId}`),
   optimize: (smeId: string, levers: unknown[]) =>
     request<OptimizeResponse>(`/api/v1/diagnosis/${smeId}/optimize`, {
       method: "POST",
       body: JSON.stringify({ levers }),
     }),
-  stressTest: (smeId: string, invoiceId: string, delayDays: number) =>
+  stressTest: (smeId: string, invoiceId: string, delayDays: number, plan?: NonCreditPlan | null) =>
     request<StressResult>(`/api/v1/stress-test/${smeId}`, {
       method: "POST",
-      body: JSON.stringify({ invoice_id: invoiceId, delay_days: delayDays }),
+      body: JSON.stringify({ invoice_id: invoiceId, delay_days: delayDays, non_credit: plan }),
     }),
-  stressPresets: (smeId: string, invoiceId?: string) =>
+  stressPresets: (smeId: string, invoiceId?: string, plan?: NonCreditPlan | null) =>
     request<StressPresetResult>(
       `/api/v1/stress-test/${smeId}/presets${invoiceId ? `?invoice_id=${encodeURIComponent(invoiceId)}` : ""}`,
-      { method: "POST" },
+      { method: "POST", body: plan ? JSON.stringify(plan) : undefined },
     ),
   advisoryStatus: () => request<{ llm_configured: boolean }>("/api/v1/advisory/status"),
-  chat: (smeId: string, message: string, context?: AdvisoryScenarioContext) =>
+  chat: (smeId: string, message: string, context?: AdvisoryScenarioContext, plan?: NonCreditPlan | null) =>
     request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
       method: "POST",
-      body: JSON.stringify({ message, context }),
+      body: JSON.stringify({ message, context, non_credit: plan }),
     }),
   suggestedScenarios: (smeId: string) =>
     request<SuggestedScenario[]>(`/api/v1/advisory/${smeId}/suggested-scenarios`),
@@ -661,10 +681,10 @@ export const api = {
     request<ScenarioTrace[]>(`/api/v1/advisory/${smeId}/traces?limit=${limit}`),
   creditFile: (smeId: string, product: string) =>
     request<CreditFile>(`/api/v1/credit-file/${smeId}/${product}`),
-  createSession: (smeId: string, actor: string, scenario?: { invoice_id: string; delay_days: number } | null) =>
+  createSession: (smeId: string, actor: string, scenario?: { invoice_id: string; delay_days: number } | null, plan?: NonCreditPlan | null) =>
     request<ReviewSession>("/api/v1/review/sessions", {
       method: "POST",
-      body: JSON.stringify({ sme_id: smeId, created_by: actor, ...(scenario && { invoice_id: scenario.invoice_id, delay_days: scenario.delay_days }) }),
+      body: JSON.stringify({ sme_id: smeId, created_by: actor, non_credit: plan, ...(scenario && { invoice_id: scenario.invoice_id, delay_days: scenario.delay_days }) }),
     }),
   listSessions: (smeId: string) =>
     request<ReviewSession[]>(`/api/v1/review/sessions?sme_id=${encodeURIComponent(smeId)}`),

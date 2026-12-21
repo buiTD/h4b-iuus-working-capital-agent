@@ -6,7 +6,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.cashflow.models import CaseCashflowAnalysis, ProductOptionEvaluation, ScenarioResult
+from app.cashflow.models import (
+    CaseCashflowAnalysis,
+    OptimizeRequest,
+    ProductOptionEvaluation,
+    ScenarioResult,
+)
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import NonCreditLever
 
@@ -25,6 +30,7 @@ class StressTestRequest(BaseModel):
 
     invoice_id: str
     delay_days: int = Field(ge=1, le=28)
+    non_credit: OptimizeRequest | None = None
 
 
 class AdjustmentSuggestion(BaseModel):

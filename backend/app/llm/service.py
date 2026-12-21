@@ -105,12 +105,14 @@ class AdvisoryService:
         message: str,
         context: AdvisoryScenarioContext | None = None,
         check_consent: Callable[[], None] | None = None,
+        *,
+        non_credit: OptimizeRequest | None = None,
     ) -> AdvisoryChatResponse:
         """Parse the RM question, run the matching engine tool, narrate & trace."""
         t0 = time.perf_counter()
         normalized = sme_id.strip()
         tools = CaseTools(self._db_path, normalized, check_consent)
-        analysis = tools.analyze()
+        analysis = tools.analyze(non_credit)
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
         if context and (context.sme_id != normalized or context.invoice_id not in candidate_ids):
             raise ValueError("Kịch bản trước đó không thuộc hồ sơ đang xem")

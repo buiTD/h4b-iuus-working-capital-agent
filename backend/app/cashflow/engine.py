@@ -15,10 +15,14 @@ from app.cashflow.models import (
     CaseCashflowAnalysis,
     CashflowForecast,
     ChecklistItem,
+    DeferredPayable,
+    OptimizeRequest,
     ProductOptionEvaluation,
     RepaymentSource,
     ScenarioResult,
+    ScreeningCounts,
     StructuralGate,
+    VPBankConditions,
     WeeklyBalance,
 )
 from app.db import get_readonly_connection, parse_int
@@ -202,7 +206,13 @@ class CashflowAnalysisEngine:
         gate_met = delta < Decimal("-0.005") and Decimal(flow.funding_need_26w_vnd) > opex
         return gate_met and int(loss_months) >= EBITDA_CORROBORATION_MONTHS
 
-    def analyze(self, sme_id: str, scenario: tuple[str, int] | None = None) -> CaseCashflowAnalysis:
+    def analyze(
+        self,
+        sme_id: str,
+        scenario: tuple[str, int] | None = None,
+        *,
+        non_credit: OptimizeRequest | None = None,
+    ) -> CaseCashflowAnalysis:
         """Run full analysis: forecast, stress scenario, option sizing, and VPBank alternative."""
         case = self._rules.load_case(sme_id)
         products = [p for p in self._rules.load_products() if is_product_in_advisory_scope(case, p)]
@@ -250,6 +260,15 @@ class CashflowAnalysisEngine:
             ).fetchone()
 
         baseline = self.forecast(case.sme_id)
+        non_credit_actions: list[str] = []
+        deferred_payables: list[DeferredPayable] = []
+        if non_credit is not None:
+            from app.diagnosis.non_credit import NonCreditOptimizer
+
+            opening, non_credit_actions, deferred_payables = NonCreditOptimizer.apply_changes(
+                non_credit, baseline, weekly, ar, ap
+            )
+            baseline = self.forecast(case.sme_id, weekly_override=weekly, opening_override=opening)
         scenario_info: ScenarioResult | None = None
         if scenario is not None:
             invoice_id, days = scenario
@@ -276,18 +295,26 @@ class CashflowAnalysisEngine:
                 horizon_exceeded=horizon_exceeded,
             )
 
-        flow = self.forecast(case.sme_id, weekly_override=weekly) if scenario else baseline
+        flow = (
+            self.forecast(
+                case.sme_id, weekly_override=weekly, opening_override=baseline.opening_balance_vnd
+            )
+            if scenario
+            else baseline
+        )
         evaluations = [
             self._evaluate_option(
                 case, case_extra, p, pricing_rows[p.ma_san_pham], flow, ar, orders
             )
             for p in products
         ]
-        if scenario_info and scenario_info.horizon_exceeded:
+        if deferred_payables or (scenario_info and scenario_info.horizon_exceeded):
             for option in evaluations:
                 if option.ready:
                     option.ready = False
-                    option.risk_note = "Khoản thu nằm ngoài 26 tuần. Cần thêm dữ liệu để xác minh."
+                    option.risk_note = (
+                        "Có khoản thu hoặc chi ngoài 26 tuần. Cần thêm dữ liệu để xác minh."
+                    )
         eligible = sorted((o for o in evaluations if o.eligible), key=_option_rank)
         ineligible = [o for o in evaluations if not o.eligible]
         top = eligible[0] if eligible and flow.funding_need_26w_vnd > 0 else None
@@ -338,7 +365,7 @@ class CashflowAnalysisEngine:
         )
 
         decision = "defer_and_restructure"
-        if scenario_info and scenario_info.horizon_exceeded:
+        if deferred_payables or (scenario_info and scenario_info.horizon_exceeded):
             decision = "insufficient_evidence"
         elif flow.funding_need_26w_vnd <= 0:
             decision = "no_action"
@@ -365,6 +392,7 @@ class CashflowAnalysisEngine:
         if case.pham_vi_tu_van == "thi_truong" and top and top.nha_cung_cap != "VPBank" and vpb:
             alternative = sorted(vpb, key=lambda o: (not o.eligible, _option_rank(o)))[0]
             alternative.reason_gap = _vpbank_gap_reason(alternative, top)
+            alternative.improvement_conditions = _vpbank_conditions(alternative, top)
 
         return CaseCashflowAnalysis(
             sme_id=case.sme_id,
@@ -381,6 +409,17 @@ class CashflowAnalysisEngine:
             ranked_options=eligible,
             ineligible_options=ineligible,
             vpbank_alternative=alternative,
+            non_credit=non_credit,
+            non_credit_actions=non_credit_actions,
+            deferred_payables=deferred_payables,
+            screening_counts=ScreeningCounts(
+                products_in_scope=len(evaluations),
+                appendix_a_passed=sum(
+                    o.eligible or o.first_rule_id in {"D11", "D12"} for o in evaluations
+                ),
+                sizing_passed=len(eligible) if flow.funding_need_26w_vnd > 0 else None,
+                repayment_ready=sum(o.ready for o in eligible),
+            ),
             missing_credit_docs=missing,
             stress_candidates=self._stress_candidates(ar, weekly),
             scenario=scenario_info,
@@ -772,20 +811,58 @@ def _vpbank_gap_reason(alternative: ProductOptionEvaluation, top: ProductOptionE
             f"điều kiện {alternative.first_rule_id}: {alternative.first_reason}"
         )
     parts: list[str] = []
-    cost_delta = (alternative.estimated_cost_vnd or 0) - (top.estimated_cost_vnd or 0)
-    if cost_delta > 0:
-        parts.append(f"chi phí ước tính cao hơn {fmt_int(cost_delta)} VND")
-    elif cost_delta < 0:
-        parts.append(f"chi phí ước tính thấp hơn {fmt_int(-cost_delta)} VND")
-    if alternative.score < top.score:
-        parts.append(f"điểm xếp hạng thấp hơn ({alternative.score} so với {top.score})")
+    if alternative.estimated_cost_vnd is not None and top.estimated_cost_vnd is not None:
+        cost_delta = alternative.estimated_cost_vnd - top.estimated_cost_vnd
+        if cost_delta:
+            relation = "cao hơn" if cost_delta > 0 else "thấp hơn"
+            parts.append(f"chi phí ước tính {relation} {fmt_int(abs(cost_delta))} VND")
     if not alternative.timely and top.timely:
         parts.append("giải ngân chậm hơn ngày chi bắt buộc")
     if not alternative.ready and top.ready:
         parts.append("chưa đủ nguồn trả nợ an toàn như phương án dẫn đầu")
+    if alternative.residual_deficit_vnd > top.residual_deficit_vnd:
+        parts.append("còn thiếu vốn nhiều hơn")
     if not parts:
-        parts.append("tương đương phương án dẫn đầu; có thể ưu tiên để giữ quan hệ VPBank")
-    return "Phương án VPBank gần nhất kém phương án dẫn đầu ở: " + "; ".join(parts)
+        parts.append(
+            "các chỉ tiêu chính tương đương hoặc phương án dẫn đầu có lịch giải ngân sớm hơn"
+        )
+    return "So với phương án dẫn đầu: " + "; ".join(parts)
+
+
+def _vpbank_conditions(
+    alternative: ProductOptionEvaluation, top: ProductOptionEvaluation
+) -> VPBankConditions:
+    conditions = VPBankConditions()
+    if not alternative.eligible:
+        conditions.blockers.append(
+            "Cần đáp ứng " + (alternative.first_reason or "điều kiện sản phẩm")
+        )
+        return conditions
+    if not alternative.ready:
+        conditions.blockers.append(alternative.risk_note or "Cần kiểm tra lại khả năng trả nợ.")
+    if alternative.residual_deficit_vnd > top.residual_deficit_vnd:
+        gap = alternative.residual_deficit_vnd - top.residual_deficit_vnd
+        conditions.blockers.append(
+            f"Cần bù thêm {fmt_int(gap)} VND phần thiếu hụt so với phương án dẫn đầu."
+        )
+    if conditions.blockers:
+        return conditions
+
+    alt_date, top_date = alternative.earliest_disbursement_date, top.earliest_disbursement_date
+    if alt_date and top_date and alt_date < top_date:
+        conditions.deadline_from = alt_date
+        conditions.deadline_through = (date.fromisoformat(top_date) - timedelta(days=1)).isoformat()
+
+    alt_cost, top_cost = alternative.estimated_cost_vnd, top.estimated_cost_vnd
+    if top.ready and alt_cost is not None and top_cost is not None:
+        alt_rank, top_rank = _option_rank(alternative), _option_rank(top)
+        if alt_rank[:3] == top_rank[:3]:
+            # Cost is the fourth key. At the same price, the remaining tie-breaks still apply.
+            target = top_cost if alt_rank[4:] < top_rank[4:] else top_cost - 1
+            if 0 <= target < alt_cost:
+                conditions.cost_reduction_to_rank_first_vnd = alt_cost - target
+                conditions.target_cost_vnd = target
+    return conditions
 
 
 def _score_option(

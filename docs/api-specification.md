@@ -7,7 +7,7 @@
 | Hợp đồng máy đọc được | [`docs/openapi.json`](openapi.json) (OpenAPI 3.1, sinh từ code bằng `python scripts/export_openapi.py`; test `tests/test_openapi_contract.py` chặn lệch) |
 | Swagger UI | `GET /docs` · ReDoc `GET /redoc` · JSON `GET /openapi.json` |
 | Base URL | Local: `http://127.0.0.1:8000` · Frontend dev proxy: `http://localhost:5173` · Vercel: `https://<deployment>.vercel.app` (cùng origin với UI) |
-| Phạm vi | 33 operation nội bộ trên 32 path (mục 4–11). API gọi **bên thứ ba** để khung ở mục 13, sẽ bổ sung sau |
+| Phạm vi | 34 operation nội bộ trên 32 path (mục 4–11). Mục 13 mô tả tích hợp trong và sau MVP |
 
 **Thay đổi so với 1.x**
 
@@ -133,7 +133,7 @@ Lỗi validate tham số dùng định dạng FastAPI: `{"detail": [{"type", "lo
 | 12 | GET | `/api/v1/credit-file/{sme_id}/{ma_san_pham}` | cic | Checklist hồ sơ | BR-11 |
 | 13 | GET | `/api/v1/cashflow/forecast/{sme_id}` | core_banking | Dự báo 26 tuần + nhánh quyết định | BR-01, BR-02 |
 | 14 | GET | `/api/v1/cashflow/analyze/{sme_id}` | 3 scope | Phân tích đầy đủ + xếp hạng phương án | BR-02, BR-05, BR-08, BR-09 |
-| 15 | GET | `/api/v1/cashflow/evaluate/{sme_id}` | 3 scope | Alias của analyze | — |
+| 15 | GET / POST | `/api/v1/cashflow/evaluate/{sme_id}` | 3 scope | GET dự báo cơ sở, POST đánh giá theo giả định phi tín dụng | BR-04, BR-08 |
 | 16 | GET | `/api/v1/diagnosis/{sme_id}` | core_banking + e_invoice | Chẩn đoán P01–P16 + đòn bẩy | BR-03 |
 | 17 | POST | `/api/v1/diagnosis/{sme_id}/optimize` | core_banking + e_invoice | Mô phỏng phi tín dụng | BR-04 |
 | 18 | POST | `/api/v1/stress-test/{sme_id}` | 3 scope | Stress-test một khoản thu | BR-06, BR-07 |
@@ -299,6 +299,12 @@ Trường: `pham_vi_tu_van`, `loai_hinh`, `in_scope_total`, `eligible_count`, `i
 ### 8.2 `GET /api/v1/cashflow/analyze/{sme_id}` → `CaseCashflowAnalysis`
 
 Query tùy chọn `invoice_id` + `delay_days` (1–28, phải đi cùng nhau) để phân tích dưới kịch bản chậm thu. `evaluate` là alias.
+
+`POST /api/v1/cashflow/evaluate/{sme_id}` nhận body `{"levers": [...]}` theo schema `OptimizeRequest`. Sau khi RM chọn áp dụng, máy chủ lập lại dòng tiền và nguồn thu trước khi chạy bộ xếp hạng. Kết quả có `non_credit`, `non_credit_actions` và `deferred_payables`. Nghĩa vụ dời sau tuần 26 cần thêm dữ liệu để xác nhận.
+
+`screening_counts` tách số sản phẩm trong phạm vi, qua Appendix A, qua định cỡ D11/D12 và đủ điều kiện dòng tiền/trả nợ. `score` là điểm giải thích. Xếp hạng theo khả năng thực hiện, kịp ngày chi, phần thiếu còn lại, tổng chi phí, ngày giải ngân sớm nhất và mã sản phẩm.
+
+`vpbank_alternative.improvement_conditions` trả ngưỡng giảm chi phí để xếp trước, chi phí mục tiêu, khoảng hạn chi thuận lợi hoặc điều kiện còn thiếu. Nếu chi phí bằng nhau, áp dụng các tiêu chí tiếp theo. Đây là so sánh giả định, các điều kiện khác giữ nguyên.
 
 | Trường | Ý nghĩa |
 |---|---|
@@ -521,6 +527,10 @@ edit / scenario (từ draft, returned, approved, published) ──▶ revision m
 
 `session_id, sme_id, status, exported_revision_no, revision_id, approved_by, approved_at, published_by, published_at, decision, funding_need_13w_vnd, funding_need_26w_vnd, factual_deficit_vnd, safety_buffer_vnd, recommended_product, repayment_sources[], vpbank_alternative, scenario_applied, rm_note, missing_documents[], available_documents[], provenance`.
 
+`recommended_product` mang `draw_date`, `payoff_date`, `days_used` và `estimated_cost_vnd` từ phiên được duyệt. Mỗi `repayment_sources[]` mang mã, loại, số tiền và `expected_date`. `decision_rationale`, `customer_next_steps` và `non_credit_actions` phục vụ đối thoại với khách hàng.
+
+Khi dùng phương án phi tín dụng xác nhận, gửi `non_credit: OptimizeRequest` trong body của chat, stress-test và tạo phiên RM. Endpoint stress presets nhận trực tiếp body `OptimizeRequest` tùy chọn. Đổi kịch bản chậm thu trên một phiên RM giữ nguyên các giả định phi tín dụng của phiên.
+
 Khi RM đổi số tiền, bản xuất giữ số tiền RM nhập (`original_amount_vnd` là số engine), bỏ chi phí cũ và `ready=false` cho tới khi kiểm tra lại.
 
 ---
@@ -553,9 +563,9 @@ curl -X POST -H "X-H4B-Consent: $TOKEN" -H "Content-Type: application/json" \
 
 ---
 
-## 13. API gọi bên thứ ba (outbound) — **sẽ bổ sung**
+## 13. Tích hợp bên ngoài trong MVP và sau MVP
 
-MVP chỉ gọi một dịch vụ bên ngoài là LLM (tùy chọn). CIC, Core Banking và e-Invoice đang được thay bằng mock ở mục 6 với cùng hợp đồng dữ liệu. Bảng dưới là khung để nhóm điền khi chốt đối tác và tài liệu kỹ thuật.
+MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các adapter mô phỏng ở mục 6 đọc SQLite. Kết nối ngân hàng thật, SSO và ký số thuộc phạm vi sau MVP.
 
 | # | Hệ thống | Mục đích | Trạng thái MVP | Endpoint nội bộ thay thế |
 |---|---|---|---|---|
@@ -563,23 +573,8 @@ MVP chỉ gọi một dịch vụ bên ngoài là LLM (tùy chọn). CIC, Core B
 | E2 | Core Banking VPBank | Tài khoản, sao kê, hạn mức hiện hữu | Mock | `GET /api/v1/mocks/core-banking/{sme_id}` |
 | E3 | Nhà cung cấp hóa đơn điện tử / cổng Tổng cục Thuế | Hóa đơn, AR/AP, tờ khai | Mock | `GET /api/v1/mocks/e-invoice/{sme_id}` |
 | E4 | LLM provider: DeepSeek (`deepseek-flash`, hiện là DeepSeek-V4.1-Flash-1214, endpoint `https://api.deepseek.com/chat/completions`); hoặc OpenAI-compatible / Anthropic | Phân loại câu hỏi RM thành kịch bản stress-test, diễn giải | Đang dùng khi có `DEEPSEEK_API_KEY` (hoặc `LLM_API_KEY`); lỗi/hết hạn mức thì dùng bộ phân loại quy tắc | `POST /api/v1/advisory/{sme_id}/chat` |
-| E5 | SSO/IAM ngân hàng (OIDC) | Định danh RM, phân quyền | Chưa có | — |
-| E6 | Ký số consent / eKYC | Consent hợp đồng (§8.7) | Chưa có | `POST /api/v1/consent` |
-
-Khung mô tả cho mỗi API bên thứ ba (điền sau):
-
-| Mục | Nội dung |
-|---|---|
-| Nhà cung cấp & môi trường | _TBD_ (sandbox / production URL) |
-| Xác thực | _TBD_ (mTLS, OAuth2 client credentials, API key…) |
-| Endpoint & method | _TBD_ |
-| Request mapping | _TBD_ (trường nội bộ → trường đối tác, ví dụ `sme_id` → mã số thuế đã ủy quyền) |
-| Response mapping | _TBD_ (về đúng schema mock hiện tại để không đổi frontend) |
-| Consent/pháp lý | _TBD_ (scope tương ứng, căn cứ Thông tư 39/2016/TT-NHNN, Nghị định 13/2023/NĐ-CP) |
-| Timeout, retry, circuit breaker | _TBD_ |
-| Lỗi & fallback | _TBD_ (ánh xạ về `503`/`DATASET_CONFIG_ERROR` hoặc mã mới) |
-| Log & PII | _TBD_ (che trước khi log, theo mục 2.6) |
-| SLA / rate limit | _TBD_ |
+| E5 | SSO/IAM ngân hàng (OIDC) | Định danh RM, phân quyền | Sau MVP | — |
+| E6 | Ký số consent / eKYC | Consent hợp đồng (§8.7) | Sau MVP | Ghi nhận mô phỏng qua `POST /api/v1/consent` |
 
 ---
 

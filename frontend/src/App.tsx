@@ -4,7 +4,7 @@ import {
   ClipboardCheck, Columns3, FileSearch, LockKeyhole, PanelLeftClose,
   ShieldCheck, Sparkles,
 } from "lucide-react";
-import { Analysis, api, CONSENT_REQUIRED_EVENT, DISCLAIMER, OptimizeResponse, setActiveCase, StressResult } from "./api";
+import { Analysis, api, CONSENT_REQUIRED_EVENT, DISCLAIMER, NonCreditPlan, OptimizeResponse, setActiveCase, StressResult } from "./api";
 import { ErrorNotice, Notice, Spinner } from "./components/ui";
 import Copilot from "./components/Copilot";
 import Drawer from "./components/Drawer";
@@ -39,6 +39,7 @@ function readWorkspace() {
     reviewScenario: scenario && typeof scenario.invoice_id === "string" && Number.isInteger(scenario.delay_days)
       ? scenario as SavedScenario : null,
     sessionId: typeof saved?.sessionId === "string" && /^RS-[0-9a-f]+$/.test(saved.sessionId) ? saved.sessionId as string : null,
+    fundingPlan: Array.isArray(saved?.fundingPlan?.levers) ? saved.fundingPlan as NonCreditPlan : null,
   };
 }
 
@@ -65,6 +66,8 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(restoredWorkspace.sessionId);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [nonCreditContext, setNonCreditContext] = useState<OptimizeResponse | null>(null);
+  const [fundingPlan, setFundingPlan] = useState<NonCreditPlan | null>(restoredWorkspace.fundingPlan);
+  const [fundingPlanVersion, setFundingPlanVersion] = useState(0);
   const [copilotResult, setCopilotResult] = useState<StressResult | null>(null);
   const [viewedScenario, setViewedScenario] = useState<StressResult | null>(null);
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
@@ -81,8 +84,8 @@ export default function App() {
   const showCopilot = tab === "stress" && copilotOpen;
 
   useEffect(() => {
-    window.history.replaceState({ ...window.history.state, h4bWorkspace: { smeId, tab, reviewScenario, sessionId } }, "");
-  }, [smeId, tab, reviewScenario, sessionId]);
+    window.history.replaceState({ ...window.history.state, h4bWorkspace: { smeId, tab, reviewScenario, sessionId, fundingPlan } }, "");
+  }, [smeId, tab, reviewScenario, sessionId, fundingPlan]);
 
   useEffect(() => {
     setActiveCase(smeId);
@@ -119,6 +122,11 @@ export default function App() {
       consentVersion.current += 1;
       setConsented(false);
       setNonCreditContext(null);
+      setFundingPlan(null);
+      setReviewScenario(null);
+      setViewedScenario(null);
+      setCopilotResult(null);
+      setManualDraft(null);
       setConsentLost(true);
       setConsentOpen(true);
     };
@@ -176,6 +184,7 @@ export default function App() {
       setSessionId(null);
       setAnalysis(null);
       setNonCreditContext(null);
+      setFundingPlan(null);
       setCopilotResult(null);
       setViewedScenario(null);
       setManualDraft(null);
@@ -236,6 +245,7 @@ export default function App() {
       setSessionId(null);
       setAnalysis(null);
       setNonCreditContext(null);
+      setFundingPlan(null);
       setCopilotResult(null);
       setViewedScenario(null);
       setManualDraft(null);
@@ -248,6 +258,17 @@ export default function App() {
       requestInFlight.current = false;
       setRevoking(false);
     }
+  };
+
+  const changeFundingPlan = (plan: NonCreditPlan | null) => {
+    setFundingPlan(plan);
+    setFundingPlanVersion((version) => version + 1);
+    setAnalysis(null);
+    setCopilotResult(null);
+    setViewedScenario(null);
+    setManualDraft(null);
+    setReviewScenario(null);
+    setCompleted((steps) => new Set([...steps].filter((step) => step !== "stress" && step !== "review")));
   };
 
   const sendToReview = (result: StressResult) => {
@@ -332,15 +353,16 @@ export default function App() {
           </div>}
           {consented && visited.has("options") && <div hidden={tab !== "options"}>
             <Options smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onResult={(data) => { if (smeRef.current === smeId) { setAnalysis(data); complete("options"); } }}
-              nonCreditContext={nonCreditContext?.sme_id === smeId ? nonCreditContext : null} onClearNonCredit={() => setNonCreditContext(null)} />
+              nonCreditContext={nonCreditContext?.sme_id === smeId ? nonCreditContext : null} fundingPlan={fundingPlan}
+              onFundingPlan={changeFundingPlan} onClearNonCredit={() => setNonCreditContext(null)} />
           </div>}
           {consented && visited.has("stress") && <div hidden={tab !== "stress"}>
-            <StressTest smeId={smeId} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}
+            <StressTest key={fundingPlanVersion} smeId={smeId} fundingPlan={fundingPlan} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}
               copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview}
               copilotOpen={showCopilot} onOpenCopilot={() => setCopilotOpen(true)} onScenarioViewed={setViewedScenario} onComplete={() => complete("stress")} />
           </div>}
           {consented && visited.has("review") && <div hidden={tab !== "review"}>
-            <Review smeId={smeId} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
+            <Review smeId={smeId} fundingPlan={fundingPlan} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
               onGoConsent={() => setConsentOpen(true)} scenarioDraft={reviewScenario} onPublished={() => complete("review")} onDirtyChange={setReviewDirty} />
           </div>}
         </div>
@@ -352,7 +374,7 @@ export default function App() {
       </main>
 
       {visited.has("stress") && consented && <div id="workspace-copilot" className="workspace-copilot" hidden={!showCopilot}>
-        <Copilot key={smeId} smeId={smeId} viewedScenario={viewedScenario} onClose={() => setCopilotOpen(false)}
+        <Copilot key={smeId + ":" + fundingPlanVersion} smeId={smeId} fundingPlan={fundingPlan} viewedScenario={viewedScenario} onClose={() => setCopilotOpen(false)}
           onStress={(result) => { setCopilotResult(result); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }}
           onManual={(draft) => { setManualDraft(draft); goTo("stress"); setCopilotOpen(window.matchMedia("(min-width: 1281px)").matches); }} />
       </div>}

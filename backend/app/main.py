@@ -184,7 +184,9 @@ def _build_customer_advisory(
             top_option["original_amount_vnd"] = estimated_amount
             top_option["amount_vnd"] = override_amount
             # Cost and readiness belong to the engine-sized terms in the snapshot.
-            top_option["estimated_cost_vnd"] = None
+            for field in ("estimated_cost_vnd", "draw_date", "payoff_date", "days_used"):
+                top_option[field] = None
+            top_option["repayment_sources"] = []
             top_option["ready"] = False
             top_option["risk_note"] = (
                 "Số tiền do RM điều chỉnh. Cần định giá và kiểm tra lại nguồn trả."
@@ -196,9 +198,41 @@ def _build_customer_advisory(
                     else "defer_and_restructure"
                 )
 
-    repayment_sources: list[dict[str, Any]] = []
-    if top_option and top_option.get("repayment_sources"):
-        repayment_sources = list(top_option["repayment_sources"])
+    if decision not in {"conditional_financing", "partial_financing"}:
+        top_option = None
+    repayment_sources = top_option.get("repayment_sources", []) if top_option else []
+    rationale, next_step = {
+        "conditional_financing": (
+            "Bù phần thiếu hụt để chi trả đúng kỳ, dựa trên lịch thu và nguồn trả đã mô phỏng.",
+            "Xác nhận lịch thu, lịch giải ngân và chi phí thực tế trước khi quyết định.",
+        ),
+        "partial_financing": (
+            "Phương án chỉ hỗ trợ một phần nhu cầu hoặc cần kiểm tra lại sau khi chỉnh số tiền.",
+            "Xác nhận nguồn tiền còn thiếu và kiểm tra lại chi phí, lịch trả trước khi vay.",
+        ),
+        "no_action": (
+            "Dòng tiền dự kiến đủ chi và giữ được mức dự phòng.",
+            "Cập nhật dự báo khi lịch thu hoặc lịch chi thay đổi.",
+        ),
+        "monitor_buffer": (
+            "Dòng tiền đủ chi theo dự báo, nhưng có thời điểm thấp hơn mức dự phòng.",
+            "Theo dõi số dư và giữ khoản dự phòng cho các kỳ chi lớn.",
+        ),
+        "do_not_borrow_structural": (
+            "Dòng tiền thiếu do hoạt động kinh doanh thua lỗ kéo dài.",
+            "Rà soát giá bán và chi phí vận hành trước khi cân nhắc vay.",
+        ),
+        "insufficient_evidence": (
+            "Chưa đủ dữ liệu để xác nhận nguồn trả trong kỳ dự báo.",
+            "Bổ sung chứng từ và lịch thu cập nhật để đánh giá lại.",
+        ),
+    }.get(
+        decision,
+        (
+            "Các phương án hiện có chưa bảo đảm khả năng trả nợ.",
+            "Thử điều chỉnh lịch thu, lịch trả nhà cung cấp hoặc bổ sung vốn chủ rồi đánh giá lại.",
+        ),
+    )
 
     with get_readonly_connection(resolved_db) as conn:
         doc_rows = conn.execute(
@@ -250,10 +284,20 @@ def _build_customer_advisory(
         vpbank_alternative=(
             None if decision == "insufficient_evidence" else analysis.get("vpbank_alternative")
         ),
-        scenario_applied=payload.get("scenario"),
+        scenario_applied=(
+            {
+                "invoice_id": scenario_result["invoice_id"],
+                "delay_days": scenario_result["delay_days"],
+            }
+            if scenario_result.get("invoice_id")
+            else None
+        ),
         rm_note=redact_text_for_log(note),
         missing_documents=missing_docs,
         available_documents=available_docs,
+        decision_rationale=rationale,
+        customer_next_steps=[next_step],
+        non_credit_actions=analysis.get("non_credit_actions", []),
         provenance=Provenance(
             source_system="rm_review_customer_advisory",
             source_tables=[
@@ -282,10 +326,17 @@ def get_review_store(request: Request) -> ReviewStore:
         engine = CashflowAnalysisEngine(settings.data_db_path)
 
         def build_analysis(sme_id: str, scenario: dict[str, Any] | None) -> dict[str, Any]:
+            scenario = scenario or {}
             scenario_tuple = (
-                (str(scenario["invoice_id"]), int(scenario["delay_days"])) if scenario else None
+                (str(scenario["invoice_id"]), int(scenario["delay_days"]))
+                if scenario.get("invoice_id")
+                else None
             )
-            return engine.analyze(sme_id, scenario=scenario_tuple).model_dump(mode="json")
+            levers = scenario.get("non_credit")
+            non_credit = OptimizeRequest.model_validate(levers) if levers else None
+            return engine.analyze(
+                sme_id, scenario=scenario_tuple, non_credit=non_credit
+            ).model_dump(mode="json")
 
         store.rehydrate(header, build_analysis)
     return store
@@ -678,6 +729,27 @@ def create_app(
             delay_days=delay_days,
         )
 
+    @application.post(
+        "/api/v1/cashflow/evaluate/{sme_id}",
+        response_model=CaseCashflowAnalysis,
+        tags=["cashflow"],
+    )
+    def evaluate_confirmed_non_credit(
+        sme_id: str,
+        payload: OptimizeRequest,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> CaseCashflowAnalysis:
+        """Recalculate the financing decision under the RM-selected non-credit assumptions."""
+        normalized_sme = sme_id.strip()
+        require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
+        try:
+            return engine.analyze(normalized_sme, non_credit=payload)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+
     @application.get(
         "/api/v1/diagnosis/{sme_id}",
         response_model=DiagnosisReport,
@@ -729,7 +801,12 @@ def create_app(
         normalized_sme = sme_id.strip()
         require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
         try:
-            return orchestrator.run(normalized_sme, payload.invoice_id, payload.delay_days)
+            return orchestrator.run(
+                normalized_sme,
+                payload.invoice_id,
+                payload.delay_days,
+                non_credit=payload.non_credit,
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -745,12 +822,13 @@ def create_app(
         orchestrator: Annotated[StressTestOrchestrator, Depends(get_stress_orchestrator)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         invoice_id: str | None = None,
+        payload: OptimizeRequest | None = None,
     ) -> StressPresetResponse:
         """Run default +7/+14/+28-day delay presets (Section 8.4)."""
         normalized_sme = sme_id.strip()
         require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
         try:
-            return orchestrator.run_presets(normalized_sme, invoice_id)
+            return orchestrator.run_presets(normalized_sme, invoice_id, non_credit=payload)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -780,7 +858,13 @@ def create_app(
 
         check_consent()
         try:
-            return service.chat(normalized_sme, payload.message, payload.context, check_consent)
+            return service.chat(
+                normalized_sme,
+                payload.message,
+                payload.context,
+                check_consent,
+                non_credit=payload.non_credit,
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -888,8 +972,15 @@ def create_app(
             if scenario_tuple is not None
             else None
         )
+        if payload.non_credit is not None:
+            scenario_meta = {
+                **(scenario_meta or {}),
+                "non_credit": payload.non_credit.model_dump(mode="json"),
+            }
         try:
-            analysis = engine.analyze(normalized_sme, scenario=scenario_tuple)
+            analysis = engine.analyze(
+                normalized_sme, scenario=scenario_tuple, non_credit=payload.non_credit
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -1018,8 +1109,18 @@ def create_app(
             if scenario_tuple is not None
             else None
         )
+        previous_assumptions = (session.current_payload.get("scenario") or {}).get("non_credit")
+        if previous_assumptions:
+            scenario_meta = {**(scenario_meta or {}), "non_credit": previous_assumptions}
         try:
-            analysis = engine.analyze(session.sme_id, scenario=scenario_tuple)
+            non_credit = (
+                OptimizeRequest.model_validate(previous_assumptions)
+                if previous_assumptions
+                else None
+            )
+            analysis = engine.analyze(
+                session.sme_id, scenario=scenario_tuple, non_credit=non_credit
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
@@ -1027,8 +1128,8 @@ def create_app(
         default_reason = (
             f"Đổi kịch bản stress {scenario_meta['invoice_id']} "
             f"chậm {scenario_meta['delay_days']} ngày"
-            if scenario_meta
-            else "Khôi phục kịch bản baseline"
+            if scenario_tuple
+            else "Bỏ giả định chậm thu"
         )
         return store.act(
             session_id.strip(),

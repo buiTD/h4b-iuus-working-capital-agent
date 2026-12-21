@@ -75,6 +75,10 @@ test("SME0009: stress qua trợ lý → RM duyệt → xuất bản tư vấn, s
   await expect(page.getByRole("button", { name: "Chốt bản tư vấn" })).toHaveCount(0);
   await page.getByRole("button", { name: "Xem bản tư vấn khách hàng" }).click();
   const advisory = page.locator(".card.advisory");
+  await expect(advisory.getByText("Tổng chi phí ước tính")).toBeVisible();
+  await expect(advisory.getByText("Dự kiến giải ngân")).toBeVisible();
+  await expect(advisory.getByText("Dự kiến tất toán")).toBeVisible();
+  await expect(advisory.getByText(/Dự kiến thu \d/).first()).toBeVisible();
   await advisory.getByRole("button", { name: "Chốt bản tư vấn" }).click();
   await expect(paper.locator('.badge[title="published"]')).toBeVisible();
   await expect(advisory.getByText("Bản tư vấn cho khách hàng")).toBeVisible();

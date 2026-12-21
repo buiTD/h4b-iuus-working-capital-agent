@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.cashflow.engine import CashflowAnalysisEngine
-from app.cashflow.models import CaseCashflowAnalysis, CashflowForecast, ProductOptionEvaluation
+from app.cashflow.models import (
+    CaseCashflowAnalysis,
+    CashflowForecast,
+    OptimizeRequest,
+    ProductOptionEvaluation,
+)
 from app.diagnosis.root_cause import DiagnosisEngine
 from app.formatting import fmt_int
 from app.stress.models import (
@@ -40,16 +45,19 @@ class StressTestOrchestrator:
         delay_days: int,
         *,
         baseline: CaseCashflowAnalysis | None = None,
+        non_credit: OptimizeRequest | None = None,
     ) -> StressTestResponse:
         """Compare baseline and stressed analyses for one delayed invoice."""
         normalized = sme_id.strip()
         if not 1 <= delay_days <= 28:
             raise ValueError("Số ngày chậm phải nằm trong khoảng 1 đến 28")
         if baseline is None:
-            baseline = self._engine.analyze(normalized)
+            baseline = self._engine.analyze(normalized, non_credit=non_credit)
         elif baseline.sme_id != normalized or baseline.scenario is not None:
             raise ValueError("Dự báo cơ sở phải thuộc hồ sơ hiện tại")
-        stressed = self._engine.analyze(normalized, scenario=(invoice_id.strip(), delay_days))
+        stressed = self._engine.analyze(
+            normalized, scenario=(invoice_id.strip(), delay_days), non_credit=baseline.non_credit
+        )
         if stressed.scenario is None:
             raise ValueError("Không áp dụng được kịch bản stress-test")
 
@@ -89,10 +97,16 @@ class StressTestOrchestrator:
             stressed_analysis=stressed,
         )
 
-    def run_presets(self, sme_id: str, invoice_id: str | None = None) -> StressPresetResponse:
+    def run_presets(
+        self,
+        sme_id: str,
+        invoice_id: str | None = None,
+        *,
+        non_credit: OptimizeRequest | None = None,
+    ) -> StressPresetResponse:
         """Section 8.4: run the default +7/+14/+28-day presets on one invoice."""
         normalized = sme_id.strip()
-        baseline = self._engine.analyze(normalized)
+        baseline = self._engine.analyze(normalized, non_credit=non_credit)
         selected = invoice_id.strip() if invoice_id else None
         if selected is None:
             candidates = baseline.stress_candidates
@@ -333,7 +347,7 @@ class StressTestOrchestrator:
         baseline: CaseCashflowAnalysis,
         stressed: CaseCashflowAnalysis,
     ) -> RepaymentStatus:
-        if stressed.scenario and stressed.scenario.horizon_exceeded:
+        if stressed.deferred_payables or (stressed.scenario and stressed.scenario.horizon_exceeded):
             return "insufficient_evidence"
         if baseline.decision in NON_BORROWING_DECISIONS:
             return "not_applicable"

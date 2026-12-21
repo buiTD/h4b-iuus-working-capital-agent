@@ -158,7 +158,26 @@ NHIỆM VỤ: Phân tích câu hỏi của RM và trả về DUY NHẤT một JS
 | Prompt chứa PII (MST / số TK / SĐT) | Che bằng `mask_pii_for_prompt` trước khi gọi LLM & trước khi lưu SQLite | Trace chỉ lưu `question_masked` |
 | Kịch bản làm tăng rủi ro / đứt nguồn trả | `risk_increased=True`, kèm `comparison`, `affected_repayment_sources`, `non_credit_alternatives` | HTTP 200 · ưu tiên Vay ít hơn / Không vay |
 
-## 9. Đối chiếu 10 bước xây AI Agent
+## 9. Kết quả kiểm tra trợ lý
+
+Chạy sáu lượt có đáp án định trước trên hồ sơ mô phỏng SME0009 ngày 21/12/2026. Bản demo Vercel chạy `deepseek-flash`; lần chạy song song trên máy local tắt LLM. Ba lượt stress-test được đối chiếu trực tiếp với API thao tác tay, gồm toàn bộ số liệu so sánh và trạng thái trả nợ.
+
+| Lượt kiểm tra | Đáp án | DeepSeek trên web demo | Fallback local |
+|---|---|---|---|
+| Nêu mã hóa đơn | Đúng mã và +7 ngày | Đạt, số liệu khớp | Đạt, số liệu khớp |
+| Hỏi khoản thu lớn nhất | Đúng mã và +14 ngày | Đạt, số liệu khớp | Đạt, số liệu khớp |
+| Hỏi tiếp tăng lên 21 ngày | Giữ đúng hóa đơn trước đó | Đạt, số liệu khớp | Đạt, số liệu khớp |
+| Thiếu số ngày | Giữ mã hóa đơn và hỏi lại | Đạt | Đạt |
+| Hỏi nguyên nhân thiếu vốn | Gọi phân tích và chẩn đoán | Đạt | Đạt |
+| Bổ sung vốn chủ | Mô phỏng đúng 200 triệu VND | Đạt | Đạt |
+| Model thực sự được dùng | `llm_used` | 6/6 | 0/6 |
+| Thời gian phản hồi HTTP trung bình | Sáu lượt, gồm xử lý phía máy chủ | 1,24 giây | 0,31 giây |
+
+Chạy lại với `python scripts/evaluate_advisory.py --base <url> --interval 13`. Script ghi hành động, mã trace, thời gian phản hồi và kết quả so sánh. Mẫu trên xác nhận đường gọi model thật, giữ ngữ cảnh và hỏi lại. Bộ câu hỏi nhỏ này chưa đo tỷ lệ sai trên câu hỏi bất kỳ, tỷ lệ phát ngôn không an toàn hoặc số phút RM tiết kiệm. Thời gian HTTP của hai môi trường có điều kiện mạng khác nhau. Pilot cần đo thời gian hoàn tất cùng một việc với luồng chat và luồng thao tác tay.
+
+Trace mẫu của lần chạy live: `TRC-8AF9E979B4` cho lượt đổi từ 14 sang 21 ngày và `TRC-31895835BC` cho lượt hỏi lại số ngày.
+
+## 10. Đối chiếu 10 bước xây AI Agent
 
 Checklist tham khảo từ [video của EGTech](https://www.tiktok.com/@eglife.tech/video/7716996815467384085).
 

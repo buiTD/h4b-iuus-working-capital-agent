@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from app.cashflow.engine import CashflowAnalysisEngine
-from app.cashflow.models import WeeklyBalance
+from app.cashflow.models import CashflowForecast, DeferredPayable, OptimizeRequest, WeeklyBalance
 from app.db import get_readonly_connection, parse_int
-from app.diagnosis.models import DeferredPayable, OptimizeRequest, OptimizeResponse
+from app.diagnosis.models import OptimizeResponse
 from app.formatting import fmt_int, fmt_pct
 from app.mocks.models import Provenance
 
@@ -76,37 +77,9 @@ class NonCreditOptimizer:
                 ).fetchall()
             }
 
-        opening = baseline.opening_balance_vnd
-        applied: list[str] = []
-        payables_after_horizon: list[DeferredPayable] = []
-        original_inflows = [parse_int(row["thu_ky_vong_vnd"]) for row in weekly]
-        original_outflows = [parse_int(row["chi_ky_vong_vnd"]) for row in weekly]
-        used_invoices: set[str] = set()
-        used_bills: set[str] = set()
-
-        for lever in request.levers:
-            if lever.lever == "thu_som_cong_no":
-                ids = self._claim_ids(lever.invoice_ids, used_invoices, "hóa đơn")
-                applied += self._apply_early_collection(
-                    weekly, baseline.weeks, ar, ids, lever.discount_pct, original_inflows
-                )
-            elif lever.lever == "dan_no_ncc":
-                ids = self._claim_ids(lever.bill_ids, used_bills, "khoản phải trả")
-                applied += self._apply_ap_extension(
-                    weekly,
-                    baseline.weeks,
-                    ap,
-                    ids,
-                    lever.extra_days,
-                    original_outflows,
-                    payables_after_horizon,
-                )
-            elif lever.lever == "von_chu":
-                if lever.amount_vnd <= 0:
-                    raise ValueError("Đòn bẩy vốn chủ cần amount_vnd > 0")
-                opening += lever.amount_vnd
-                applied.append(f"Bổ sung vốn chủ {fmt_int(lever.amount_vnd)} VND vào số dư đầu kỳ")
-
+        opening, applied, payables_after_horizon = self.apply_changes(
+            request, baseline, weekly, ar.values(), ap.values()
+        )
         after = self._engine.forecast(normalized, weekly_override=weekly, opening_override=opening)
         delta = after.funding_need_26w_vnd - baseline.funding_need_26w_vnd
         return OptimizeResponse(
@@ -121,6 +94,7 @@ class NonCreditOptimizer:
             payables_after_horizon=payables_after_horizon,
             applied_levers=applied,
             forecast_after=after,
+            non_credit=request,
             provenance=Provenance(
                 source_system="non_credit_optimizer",
                 source_tables=[
@@ -132,6 +106,49 @@ class NonCreditOptimizer:
                 query_sme_id=normalized,
             ),
         )
+
+    @staticmethod
+    def apply_changes(
+        request: OptimizeRequest,
+        baseline: CashflowForecast,
+        weekly: list[dict[str, Any]],
+        receivables: Iterable[dict[str, Any]],
+        payables: Iterable[dict[str, Any]],
+    ) -> tuple[int, list[str], list[DeferredPayable]]:
+        """Apply one validated plan to the forecast and records used for repayment."""
+        ar = {str(row["invoice_id"]): row for row in receivables}
+        ap = {str(row["bill_id"]): row for row in payables}
+        opening = baseline.opening_balance_vnd
+        applied: list[str] = []
+        payables_after_horizon: list[DeferredPayable] = []
+        original_inflows = [parse_int(row["thu_ky_vong_vnd"]) for row in weekly]
+        original_outflows = [parse_int(row["chi_ky_vong_vnd"]) for row in weekly]
+        used_invoices: set[str] = set()
+        used_bills: set[str] = set()
+
+        for lever in request.levers:
+            if lever.lever == "thu_som_cong_no":
+                ids = NonCreditOptimizer._claim_ids(lever.invoice_ids, used_invoices, "hóa đơn")
+                applied += NonCreditOptimizer._apply_early_collection(
+                    weekly, baseline.weeks, ar, ids, lever.discount_pct, original_inflows
+                )
+            elif lever.lever == "dan_no_ncc":
+                ids = NonCreditOptimizer._claim_ids(lever.bill_ids, used_bills, "khoản phải trả")
+                applied += NonCreditOptimizer._apply_ap_extension(
+                    weekly,
+                    baseline.weeks,
+                    ap,
+                    ids,
+                    lever.extra_days,
+                    original_outflows,
+                    payables_after_horizon,
+                )
+            elif lever.lever == "von_chu":
+                if lever.amount_vnd <= 0:
+                    raise ValueError("Đòn bẩy vốn chủ cần amount_vnd > 0")
+                opening += lever.amount_vnd
+                applied.append(f"Bổ sung vốn chủ {fmt_int(lever.amount_vnd)} VND vào số dư đầu kỳ")
+        return opening, applied, payables_after_horizon
 
     @staticmethod
     def _claim_ids(ids: list[str], used: set[str], record_type: str) -> list[str]:
@@ -171,6 +188,8 @@ class NonCreditOptimizer:
                 parse_int(weekly[src_idx]["thu_ky_vong_vnd"]) - remaining
             )
             weekly[0]["thu_ky_vong_vnd"] = str(parse_int(weekly[0]["thu_ky_vong_vnd"]) + collected)
+            row["ngay_thu_du_kien"] = weeks[0].start
+            row["con_lai_vnd"] = collected
             applied.append(
                 f"Thu sớm {invoice_id}: {fmt_int(collected)} VND về tuần 1 "
                 f"(chiết khấu {fmt_pct(discount_pct, 0)})"

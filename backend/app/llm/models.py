@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.cashflow.models import OptimizeRequest
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import DiagnosisReport, OptimizeResponse
 from app.stress.models import StressTestResponse
@@ -35,6 +36,7 @@ class AdvisoryChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=2000)
     context: AdvisoryScenarioContext | None = None
+    non_credit: OptimizeRequest | None = None
 
 
 class ScenarioClarification(BaseModel):

@@ -6,7 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.cashflow.models import CashflowForecast
+from app.cashflow.models import CashflowForecast, DeferredPayable
+from app.cashflow.models import OptimizeLeverRequest as OptimizeLeverRequest
+from app.cashflow.models import OptimizeRequest as OptimizeRequest
 from app.config import AS_OF_DATE, NON_APPROVAL_DISCLAIMER
 from app.diagnosis.pain_codes import PainCodeResult, PayrollUrgency
 from app.mocks.models import Provenance
@@ -52,29 +54,6 @@ class DiagnosisReport(BaseModel):
     provenance: Provenance
 
 
-class OptimizeLeverRequest(BaseModel):
-    """One selected non-credit lever with its parameters."""
-
-    lever: Literal["thu_som_cong_no", "dan_no_ncc", "von_chu"]
-    invoice_ids: list[str] = Field(default_factory=list)
-    discount_pct: float = Field(default=0.02, ge=0.0, le=0.2)
-    bill_ids: list[str] = Field(default_factory=list)
-    extra_days: int = Field(default=14, ge=1, le=90)
-    amount_vnd: int = Field(default=0, ge=0)
-
-
-class OptimizeRequest(BaseModel):
-    """Set of non-credit levers the RM/SME agrees to simulate."""
-
-    levers: list[OptimizeLeverRequest] = Field(min_length=1)
-
-
-class DeferredPayable(BaseModel):
-    bill_id: str
-    amount_vnd: int
-    revised_due_date: str
-
-
 class OptimizeResponse(BaseModel):
     """Funding need before/after applying the selected non-credit levers."""
 
@@ -92,4 +71,5 @@ class OptimizeResponse(BaseModel):
     payables_after_horizon: list[DeferredPayable] = Field(default_factory=list)
     applied_levers: list[str] = Field(default_factory=list)
     forecast_after: CashflowForecast
+    non_credit: OptimizeRequest | None = None
     provenance: Provenance

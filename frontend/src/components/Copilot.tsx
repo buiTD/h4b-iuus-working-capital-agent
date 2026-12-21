@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, BookOpen, Send, ShieldCheck, Sparkles, X } from "lucide-react";
-import { api, ChatResponse, StressResult } from "../api";
+import { api, ChatResponse, NonCreditPlan, StressResult } from "../api";
 import { repaymentVerdict } from "../labels";
 import { ErrorNotice, LabelBadge, Money, Notice, Spinner } from "./ui";
 
@@ -11,7 +11,7 @@ const PROMPTS = [
 ];
 
 const TOOL_LABELS: Record<string, string> = {
-  cashflow_analysis: "Đối chiếu dòng tiền cơ sở",
+  cashflow_analysis: "Đối chiếu dòng tiền của phương án đang xem",
   diagnosis: "Chẩn đoán hồ sơ",
   stress_test: "Mô phỏng dòng tiền và kiểm tra nguồn trả",
   non_credit_simulation: "Mô phỏng phương án phi tín dụng",
@@ -29,6 +29,7 @@ const FALLBACK_LABELS = {
 
 interface Props {
   smeId: string;
+  fundingPlan: NonCreditPlan | null;
   onClose: () => void;
   onStress: (result: StressResult) => void;
   onManual: (draft: { invoiceId: string | null; days: number }) => void;
@@ -43,7 +44,7 @@ interface Turn {
   priorStress: StressResult | null;
 }
 
-export default function Copilot({ smeId, onClose, onStress, onManual, viewedScenario }: Props) {
+export default function Copilot({ smeId, fundingPlan, onClose, onStress, onManual, viewedScenario }: Props) {
   const [input, setInput] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [lastStress, setLastStress] = useState<StressResult | null>(null);
@@ -79,7 +80,7 @@ export default function Copilot({ smeId, onClose, onStress, onManual, viewedScen
     setTurns((current) => [...current, { id, question: message, reply: null, error: null, priorStress: null }]);
     setBusy(true);
     try {
-      const answer = await api.chat(smeId, message, context ?? undefined);
+      const answer = await api.chat(smeId, message, context ?? undefined, fundingPlan);
       const scenario = answer.stress_result;
       let prior: StressResult | null = null;
       if (scenario) {
