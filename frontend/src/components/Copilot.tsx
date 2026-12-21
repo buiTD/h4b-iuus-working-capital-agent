@@ -232,7 +232,9 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
       <dl className="kv">
         <dt>Model</dt><dd>{reply.model_usage.model}</dd>
         <dt>Token đầu vào</dt><dd>{reply.model_usage.input_tokens ?? "Provider chưa báo"}</dd>
-        <dt>Token đầu ra</dt><dd>{reply.model_usage.output_tokens ?? "Provider chưa báo"}</dd>
+        <dt>Token đầu ra</dt><dd>{reply.model_usage.output_tokens ?? "Provider chưa báo"}
+          {reply.model_usage.output_limit_tokens != null && <small> · giới hạn {reply.model_usage.output_limit_tokens}</small>}
+        </dd>
         <dt>Token đầu vào từ cache</dt><dd>{reply.model_usage.cached_input_tokens ?? "Provider chưa báo"}</dd>
         <dt>Kích thước prompt</dt><dd>{reply.model_usage.prompt_bytes.toLocaleString("vi-VN")} byte</dd>
       </dl>

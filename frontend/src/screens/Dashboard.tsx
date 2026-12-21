@@ -18,7 +18,7 @@ const CONSENT_SCOPES = [
   { code: "e_invoice", label: "Hóa đơn điện tử", hint: "Hóa đơn đầu ra / đầu vào" },
 ] as const;
 
-export default function Dashboard({ smeId, consented, revoked, revoking, scope, error: consentError, onOpen, onRevoke }: {
+export default function Dashboard({ smeId, consented, revoked, revoking, scope, error: consentError, onOpen, onRevoke, allowedProfiles, canManage }: {
   smeId: string;
   consented: boolean;
   revoked: boolean;
@@ -27,6 +27,8 @@ export default function Dashboard({ smeId, consented, revoked, revoking, scope, 
   error: unknown;
   onOpen: (id: string) => void;
   onRevoke: () => void;
+  allowedProfiles?: string[];
+  canManage: boolean;
 }) {
   const consentState = consented ? "granted" : revoked ? "revoked" : "missing";
   const consentLabel = { granted: "Đã cấp", revoked: "Đã thu hồi", missing: "Chưa cấp" }[consentState];
@@ -54,9 +56,10 @@ export default function Dashboard({ smeId, consented, revoked, revoking, scope, 
 
   const query = search.trim().toLocaleLowerCase("vi");
   const matches = DEMO_PROFILES.filter((profile) =>
+    (!allowedProfiles || allowedProfiles.includes(profile.id)) &&
     [profile.name, profile.id, profile.scope, profile.type].some((value) => value.toLocaleLowerCase("vi").includes(query)),
   );
-  const isSmeCode = /^sme\d+$/i.test(query);
+  const isSmeCode = /^sme\d+$/i.test(query) && (!allowedProfiles || allowedProfiles.includes(query.toUpperCase()));
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (isSmeCode) onOpen(query);
@@ -70,7 +73,7 @@ export default function Dashboard({ smeId, consented, revoked, revoking, scope, 
           <div className="hero-kicker"><span /> TRỢ LÝ RM</div>
           <h1>Tư vấn vốn<br />lưu động.</h1>
           <p>Xem dòng tiền, so sánh phương án và kiểm tra nguồn trả nợ trước khi tư vấn.</p>
-          <button type="button" className="hero-button" onClick={() => onOpen(smeId)}>Mở hồ sơ {smeId} <ArrowRight size={17} /></button>
+          {canManage && <button type="button" className="hero-button" onClick={() => onOpen(smeId)}>Mở hồ sơ {smeId} <ArrowRight size={17} /></button>}
         </div>
         <div className="hero-visual" aria-hidden="true">
           <span className="hero-ring outer" /><span className="hero-ring inner" />
@@ -98,12 +101,12 @@ export default function Dashboard({ smeId, consented, revoked, revoking, scope, 
         </div>
         <p className="rm-hint">Bản demo ghi nhận trạng thái đồng ý chia sẻ dữ liệu cho hồ sơ mô phỏng.</p>
         {consentError !== null && <ErrorNotice error={consentError} />}
-        <div className="actions">
+        {canManage ? <div className="actions">
           <button type="button" onClick={() => onOpen(smeId)} disabled={revoking}>{consented ? "Xem quyền truy cập" : "Ghi nhận đồng ý"}</button>
           <button type="button" className="btn-danger" onClick={onRevoke} disabled={!consented || revoking}>
             {revoking ? <Spinner label="Đang thu hồi" /> : <><ShieldOff size={15} /> Thu hồi quyền</>}
           </button>
-        </div>
+        </div> : !consented && <p className="muted">RM phụ trách có thể ghi nhận quyền truy cập để bạn tiếp tục xem hồ sơ.</p>}
       </div>
 
       <div className="card customer-directory">

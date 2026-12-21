@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Sparkles } from "lucide-react";
 import CashflowChart from "../components/CashflowChart";
+import ScenarioComparison from "./ScenarioComparison";
 import {
   api,
   fmtDate,
@@ -10,6 +11,7 @@ import {
   CashflowForecast,
   NonCreditPlan,
   RepaymentBreakdown,
+  SavedScenario,
   ScenarioTrace,
   StressPresetResult,
   StressResult,
@@ -35,6 +37,8 @@ interface Props {
   copilotResult: StressResult | null;
   manualDraft: { invoiceId: string | null; days: number } | null;
   onReview: (result: StressResult) => void;
+  canDraft: boolean;
+  onSavedReview: (scenario: SavedScenario) => void;
   onScenarioViewed: (result: StressResult | null) => void;
   onComplete: () => void;
   copilotOpen?: boolean;
@@ -88,7 +92,7 @@ function RepaymentTable({ result }: { result: StressResult }) {
   </details>;
 }
 
-export default function StressTest({ smeId, fundingPlan, active, consented, onGoConsent, copilotResult, manualDraft, onReview, onScenarioViewed, onComplete, copilotOpen, onOpenCopilot }: Props) {
+export default function StressTest({ smeId, fundingPlan, active, consented, onGoConsent, copilotResult, manualDraft, onReview, canDraft, onSavedReview, onScenarioViewed, onComplete, copilotOpen, onOpenCopilot }: Props) {
   const [candidates, setCandidates] = useState<string[]>([]);
   const [suggested, setSuggested] = useState<SuggestedScenario[]>([]);
   const [traces, setTraces] = useState<ScenarioTrace[]>([]);
@@ -390,7 +394,7 @@ export default function StressTest({ smeId, fundingPlan, active, consented, onGo
               </span>
             </div>
             <div className="stress-review-action"><Verdict result={result} />
-              <button type="button" className="btn-secondary btn-sm" onClick={() => onReview(result)}>Chuyển duyệt kịch bản +{result.scenario.delay_days} ngày <ArrowRight size={15} /></button>
+              {canDraft && <button type="button" className="btn-secondary btn-sm" onClick={() => onReview(result)}>Chuyển duyệt kịch bản +{result.scenario.delay_days} ngày <ArrowRight size={15} /></button>}
             </div>
           </div>
           {comp && <div className="forecast-funding">
@@ -572,11 +576,18 @@ export default function StressTest({ smeId, fundingPlan, active, consented, onGo
         </div>
       )}
 
+      {result?.comparison && <details className="details card">
+        <summary>Xem cách tính chênh lệch nhu cầu vốn</summary>
+        <p>Khoản thu {result.scenario.invoice_id} được chuyển từ {fmtDate(result.scenario.original_date)} sang {fmtDate(result.scenario.revised_date)}.</p>
+        <p>Lấy nhu cầu vốn sau mô phỏng ({fmtVndFull(result.comparison.stressed_funding_need_26w_vnd)}) trừ nhu cầu vốn trước mô phỏng ({fmtVndFull(result.comparison.baseline_funding_need_26w_vnd)}). Chênh lệch {fmtVndFull(result.comparison.funding_need_26w_delta_vnd)}.</p>
+        <p className="muted small">Nguồn · Khoản phải thu và dự báo dòng tiền theo tuần. Các biện pháp phi tín dụng đã chọn được áp dụng cho cả hai vế.</p>
+      </details>}
       {baseline && consented && <div className="card forecast-chart-card">
         <div className="card-head"><h3>{result ? "Dòng tiền trước và sau mô phỏng" : "Dòng tiền cơ sở"}</h3></div>
         <CashflowChart baseline={baseline} simulated={result?.stressed_analysis.forecast} />
       </div>}
 
+      {consented && <ScenarioComparison smeId={smeId} result={result} fundingPlan={fundingPlan} canDraft={canDraft} onReview={onSavedReview} />}
       {traces.length > 0 && (
         <details className="details card">
           <summary>Lịch sử điều phối AI gần đây ({traces.length}, đã che thông tin cá nhân)</summary>

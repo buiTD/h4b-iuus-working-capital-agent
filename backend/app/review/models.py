@@ -65,6 +65,26 @@ class ReviewScenarioChangeRequest(BaseModel):
     reason: str = ""
 
 
+class ReviewSnapshot(BaseModel):
+    """Compact comparison fields taken from the stored advisory revision."""
+
+    decision: str | None = None
+    funding_need_vnd: int | None = None
+    safety_buffer_vnd: int | None = None
+    product_id: str | None = None
+    amount_vnd: int | None = None
+    estimated_cost_vnd: int | None = None
+    payoff_date: str | None = None
+    ready: bool | None = None
+    invoice_id: str | None = None
+    delay_days: int | None = None
+    original_collection_date: str | None = None
+    revised_collection_date: str | None = None
+    non_credit: OptimizeRequest | None = None
+    non_credit_actions: list[str] = Field(default_factory=list)
+    missing_documents: list[str] = Field(default_factory=list)
+
+
 class RevisionOut(BaseModel):
     """One immutable revision of the advisory payload."""
 
@@ -74,6 +94,7 @@ class RevisionOut(BaseModel):
     overrides: dict[str, Any] = Field(default_factory=dict)
     created_by: str
     created_at: str
+    snapshot: ReviewSnapshot = Field(default_factory=ReviewSnapshot)
 
 
 class AuditEntry(BaseModel):

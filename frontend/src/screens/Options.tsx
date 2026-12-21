@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, fmtPct, Analysis, ChecklistItem, CreditFile, NonCreditPlan, OptimizeResponse, ProductOption } from "../api";
 import DecisionBanner from "../components/DecisionBanner";
+import Drawer from "../components/Drawer";
+import { OptionEvidence } from "../components/FinancialEvidence";
 import { COVERAGE_BAND, DECISION, labelOf } from "../labels";
 import {
   EmptyState,
@@ -69,6 +71,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
   const [creditFile, setCreditFile] = useState<CreditFile | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const [evidence, setEvidence] = useState<ProductOption | null>(null);
   const guard = useRequestGuard();
 
   const run = async () => {
@@ -206,6 +209,16 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
             <Notice tone="danger" title="Bằng chứng lỗ cơ cấu mâu thuẫn (biên gộp và EBITDA), cần RM xem xét">
               {analysis.structural_gate.note}
             </Notice>
+          )}
+          {analysis.decision === "do_not_borrow_structural" && analysis.structural_gate && (
+            <details className="details card"><summary>Xem bằng chứng lỗ cơ cấu</summary>
+              <p>{analysis.structural_gate.note}</p>
+              <dl className="drawer-facts">
+                <div><dt>EBITDA âm</dt><dd>{analysis.structural_gate.ebitda_negative_months} tháng được kiểm tra trong dữ liệu BTC</dd></div>
+                <div><dt>Chênh lệch biên gộp và tỷ lệ chi phí vận hành</dt><dd>{analysis.gross_margin_delta_pct.toLocaleString("vi-VN", { maximumFractionDigits: 2 })} điểm phần trăm</dd></div>
+                <div><dt>Thiếu hụt vận hành hàng tháng</dt><dd><Money value={analysis.monthly_operating_shortfall_vnd} /></dd></div>
+              </dl>
+            </details>
           )}
 
           {top && peer && (
@@ -375,6 +388,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
                         <td>
                           <strong>{o.ma_san_pham}</strong>
                           <div className="muted small">{o.ten_san_pham}</div>
+                          {(o.pricing_evidence || o.score_evidence) && <button type="button" className="btn-secondary btn-sm evidence-trigger" onClick={() => setEvidence(o)} aria-label={`Xem cách tính ${o.ma_san_pham}`}>Xem cách tính</button>}
                         </td>
                         <td>{o.nha_cung_cap}</td>
                         <td className="num">
@@ -472,6 +486,7 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
           )}
         </>
       )}
+      {evidence && <Drawer title="Cách tính phương án" onClose={() => setEvidence(null)}><OptionEvidence option={evidence} /></Drawer>}
     </section>
   );
 }

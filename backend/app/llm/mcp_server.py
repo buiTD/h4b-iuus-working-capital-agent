@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 from typing import Annotated
 
@@ -17,6 +16,8 @@ from app.diagnosis.models import DiagnosisReport
 from app.llm.knowledge import retrieve_policies
 from app.llm.models import PolicyReference
 from app.llm.tools import CaseTools
+from app.runtime_db import application_database_location
+from app.security.access import auth_required
 from app.security.consent import ALL_CONSENT_SCOPES, ConsentStore, require_consents
 from app.stress.models import StressTestResponse
 
@@ -66,8 +67,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run IuuS demo tools over local MCP stdio.")
     parser.add_argument("--sme-id", required=True)
     args = parser.parse_args()
+    if auth_required():
+        parser.error("Use the authenticated HTTP workspace when H4B_AUTH_MODE=required.")
     settings = load_settings()
-    store = ConsentStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+    store = ConsentStore(application_database_location())
     create_mcp(settings.data_db_path, store, args.sme_id).run(transport="stdio")
 
 

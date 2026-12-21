@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, CustomerAdvisory, fmtDate, NonCreditPlan, ReviewConfirmations, ReviewSession } from "../api";
+import { api, CustomerAdvisory, fmtDate, NonCreditPlan, ReviewConfirmations, ReviewSession, WorkspaceIdentity } from "../api";
 import { AUDIT_ACTION, DECISION, labelOf, REVIEW_STATUS, textOf } from "../labels";
 import {
   EmptyState,
@@ -13,6 +13,7 @@ import {
 } from "../components/ui";
 
 interface Props {
+  identity: WorkspaceIdentity;
   smeId: string;
   fundingPlan: NonCreditPlan | null;
   sessionId: string | null;
@@ -68,7 +69,7 @@ function Pipeline({ status }: { status: Status }) {
   );
 }
 
-export default function Review({ smeId, fundingPlan, sessionId, onSession, onGoConsent, scenarioDraft, onPublished, onDirtyChange }: Props) {
+export default function Review({ identity, smeId, fundingPlan, sessionId, onSession, onGoConsent, scenarioDraft, onPublished, onDirtyChange }: Props) {
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [advisory, setAdvisory] = useState<CustomerAdvisory | null>(null);
   const [actor, setActor] = useState("rm_demo");
@@ -156,7 +157,9 @@ export default function Review({ smeId, fundingPlan, sessionId, onSession, onGoC
     }
   };
 
-  const actorName = actor.trim();
+  const canDraft = identity.role !== "reviewer";
+  const canDecide = identity.role !== "rm";
+  const actorName = identity.role === "sandbox" ? actor.trim() : identity.username;
   const sid = session?.session_id ?? sessionId ?? "";
   const approvalKey = `${sid}:${session?.current_revision}:${session?.status}:${actorName}`;
   const confirmations = approval?.key === approvalKey ? approval.confirmations : EMPTY_CONFIRMATIONS;
@@ -204,7 +207,8 @@ export default function Review({ smeId, fundingPlan, sessionId, onSession, onGoC
 
   const status = session?.status;
   const changedPlan = !!session && JSON.stringify(fundingPlan) !== JSON.stringify(session.current_payload.scenario?.non_credit ?? null);
-  const can = (key: string) => !!status && CAN[key].includes(status) && !busy && !!actorName;
+  const can = (key: string) => !!status && CAN[key].includes(status) && !busy && !!actorName
+    && (key === "advisory" || (["approve", "return"].includes(key) ? canDecide : canDraft));
   const previewed = !!advisory && advisory.exported_revision_no === session?.current_revision;
   const label = (key: string, text: string) => (busy === key ? <Spinner label="Đang xử lý..." /> : text);
   const delayNum = Number(scenarioDelay);
@@ -242,14 +246,14 @@ export default function Review({ smeId, fundingPlan, sessionId, onSession, onGoC
 
       <div className="card">
         <div className="form-grid">
-          <label className="field">
+          {identity.role === "sandbox" ? <label className="field">
             <span>RM thực hiện</span>
             <input value={actor} onChange={(e) => setActor(e.target.value)} placeholder="Mã/tên RM" />
-          </label>
+          </label> : <div className="field"><span>{canDraft ? "RM phụ trách" : "Người duyệt"}</span><strong>{identity.username}</strong></div>}
           <div className="field field-actions">
-            <button type="button" onClick={create} disabled={!!busy || !actorName}>
+            {canDraft && <button type="button" onClick={create} disabled={!!busy || !actorName}>
               {label("create", session ? "Tạo phiên mới" : "Tạo phiên review")}
-            </button>
+            </button>}
             {sessionId && (
               <button type="button" className="btn-secondary" onClick={() => void refresh(sessionId)} disabled={!!busy}>
                 {label("refresh", "Tải lại phiên")}
@@ -269,7 +273,7 @@ export default function Review({ smeId, fundingPlan, sessionId, onSession, onGoC
 
       {!session && !busy && (
         <EmptyState title="Chưa có phiên review">
-          Tạo phiên review để chốt kết quả phân tích hiện tại của {smeId} và bắt đầu quy trình duyệt.
+          {canDraft ? `Tạo phiên review để chốt kết quả phân tích hiện tại của ${smeId}.` : "Mở một phiên đang chờ duyệt trong Lịch sử tư vấn."}
         </EmptyState>
       )}
 

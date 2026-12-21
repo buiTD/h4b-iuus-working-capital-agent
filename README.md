@@ -203,8 +203,8 @@ Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ b�
 
 ### Assumptions
 * Ngày chốt đánh giá mặc định là `2026-12-03`; tỷ giá USD/VND minh họa cố định `25.400` theo `data/manifest.json`.
-* Quyền truy cập, phiên RM duyệt, nhật ký thao tác và trace AI lưu trong SQLite ứng dụng (`H4B_APP_DB`, mặc định `./h4b_app.sqlite`). Khi các tiến trình dùng cùng tệp, trạng thái tiếp tục được đọc sau khi khởi động lại.
-* Bản demo Vercel dùng `/tmp/h4b_app.sqlite`; mỗi instance serverless có vùng lưu trữ riêng. Để consent và phiên duyệt không bị mất khi request rơi vào instance khác, server trả token ký HMAC (`consent_token`, `state_token`) và trình duyệt gửi lại qua header `X-H4B-Consent` / `X-H4B-Review-State`; `vercel_entry.py` bật `H4B_CONSENT_MODE=token`. **Cần đặt `H4B_STATE_SECRET`** (chuỗi ngẫu nhiên, giống nhau cho mọi instance) trong Vercel → Settings → Environment Variables. Lịch sử trace AI vẫn theo từng instance.
+* `H4B_APP_DATABASE_URL` bật PostgreSQL dùng chung cho đăng nhập, phân công, consent, bản duyệt, audit, cảnh báo, kịch bản, trace và hạn mức DeepSeek. Mọi instance đọc cùng nguồn trạng thái. Dữ liệu BTC vẫn đến từ SQLite chỉ đọc.
+* Khi chưa khai báo DSN, app dùng SQLite ứng dụng `H4B_APP_DB`. Sandbox Vercel dùng SQLite tạm theo instance và token trạng thái. Khi chạy sandbox đó, đặt `H4B_STATE_SECRET` giống nhau trên mọi instance. Cảnh báo, kịch bản và trace bền vững trên Vercel cần DSN PostgreSQL.
 * Máy chủ có thể dùng LLM để hiểu câu hỏi. Các số tiền và kết luận được tính từ dữ liệu dự báo. Khi thiếu cấu hình hoặc gặp lỗi, trợ lý chuyển sang phân tích theo quy tắc và hiển thị lý do. Kiểm tra `GET /api/v1/advisory/status` để xem đã cấu hình hay chưa. Một câu trả lời thực tế có `llm_used: true` mới xác nhận AI đã tham gia xử lý lượt đó.
 
 ### Limitations
@@ -214,10 +214,35 @@ Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ b�
 * [Đánh giá trợ lý và cấu hình kỹ thuật](docs/prompt-engineering.md) ghi kết quả chạy model thật và fallback, cách chạy MCP local, theo dõi bằng OpenTelemetry và đo prompt caching.
 * [Cấu hình model và chi phí demo Stress-test](docs/stress-test-provider.md) ghi rõ cách bật DeepSeek cho phân loại câu hỏi, hạn mức, chế độ dự phòng và kế hoạch dùng Gemini cho chatbot.
 
+### Danh mục, lịch sử và bàn giao
+
+* Hồ sơ được phân công xuất hiện ở **Danh mục doanh nghiệp**. Các chỉ số tài chính chỉ dùng những hồ sơ đã đủ quyền truy cập và có dữ liệu trên trang đang xem.
+* **Lịch sử tư vấn** lọc theo thời gian và trạng thái phiên, so sánh hai bản lưu, mở đúng bản đã chốt và tạo nháp mới từ giả định. Bản nháp chạy lại engine. Quyết định duyệt và điều chỉnh thủ công của bản cũ cần được xác nhận lại.
+* **Dự báo dòng tiền**, **So sánh phương án** và **Stress-test** cho phép kiểm tra công thức nhu cầu vốn, lãi và phí, trọng số xếp điểm, ngày dời khoản thu và kết quả đối chiếu. Có thể lưu và so sánh tối đa ba kịch bản cùng một hồ sơ.
+* **Cảnh báo thay đổi** có bảy sự kiện mô phỏng. Engine tính lại trên bản dữ liệu tạm và đối chiếu bản đã chốt gần nhất, hoặc dự báo gốc khi chưa có bản chốt. Sự kiện thu hồi đóng quyền truy cập của hồ sơ trong app. CIC, Core Banking và e-Invoice dùng mock có tình huống lỗi chủ động.
+* **Bàn giao hồ sơ** dẫn về dự báo, phiên đã lưu và cảnh báo. LLM tùy chọn sắp xếp bằng mã thứ tự và loại nguồn. Phần hiển thị dùng dữ kiện đã xác minh bởi engine và audit.
+* Thời gian vận hành tính từ lúc tạo phiên tới lần chốt đầu tiên, gồm cả thời gian chờ duyệt. Con số hòa vốn 23,6 phút/hồ sơ là giả định kinh doanh. Đo hiệu quả pilot bằng cùng bốn tác vụ, đổi thứ tự thao tác thủ công/IuuS, ghi số người, thời gian và độ chính xác trước khi công bố chênh lệch.
+
+### Bật chế độ có phân quyền
+
+Thiết lập `H4B_AUTH_MODE=required` và `H4B_APP_DATABASE_URL` trên backend dùng chung. Chạy lệnh sau trong môi trường đã cấu hình DSN để tạo tài khoản. Mật khẩu được nhập riêng trong terminal.
+
+```bash
+python scripts/create_workspace_user.py advisor01 rm
+python scripts/create_workspace_user.py reviewer01 reviewer
+python scripts/create_workspace_user.py admin01 admin
+```
+
+Admin vào màn hình **Phân công hồ sơ** để gán SME cho RM và Reviewer. RM tạo bản nháp, gửi duyệt và chốt bản đã được duyệt. Reviewer có quyền trả lại hoặc phê duyệt hồ sơ được phân công. Backend lấy tên người thao tác từ phiên đăng nhập. SQLite ứng dụng cũ được đọc qua chế độ local. Khi đổi sang PostgreSQL, dữ liệu vận hành cũ cần được chuyển theo quy trình riêng.
+
+Dùng `H4B_TEST_POSTGRES_DSN` trỏ đến PostgreSQL dành riêng cho kiểm thử để chạy các bài multi-instance trong `tests/test_workspace.py`. Bộ test tạo schema riêng và dọn schema sau khi hoàn tất. Chạy tải trên môi trường local với `python scripts/load_test.py --workspace --base-url http://127.0.0.1:8000`.
+
+Lần đo local trên hai API và PostgreSQL dùng chung với 10 request đồng thời xử lý 200/200 request thành công, gồm 10 endpoint và 0 lượt LLM. P95 danh mục là 1,32 giây và Stress-test là 1,41 giây. Đây là kết quả đo trên máy thử.
+
 ### Bốn hồ sơ demo chính
 * [x] **`SME0009` (toàn thị trường):** MB và VPBank cùng đáp ứng 5,306 tỷ, dùng vốn 124 ngày. `P-VPB-REV` cần giảm tổng chi phí ít nhất 32.964.070 đồng về 229.195.941 đồng để xếp trước khi các yếu tố khác giữ nguyên. Ở mức hòa chi phí, VPBank có ngày có thể giải ngân sớm hơn. Nếu SME cần vốn ngày 11–12/12/2026, RM có thể ưu tiên kiểm tra phương án VPBank theo hạn chi mới.
   * Demo hóa đơn `AR-SME0009-0055` chậm 14 ngày, ngày thu chuyển từ 26/12/2026 sang 09/01/2027. Nhu cầu vốn tăng lên **6,035 tỷ đồng**. Khoản vay gốc thiếu **729 triệu đồng** so với nhu cầu có tính dự phòng. Cùng sản phẩm được tính lại ở mức 6,035 tỷ đồng và đạt kiểm tra theo tuần. Tại tuần trả ngày 28/04/2027, số dư dự kiến sau gốc và 260,7 triệu đồng chi phí là khoảng 1,462 tỷ đồng, cao hơn mức dự phòng 345,848 triệu đồng. Các khoản thu được liệt kê đã nằm trong dự báo. RM cần xác minh lịch thu chi và hồ sơ trước khi tư vấn.
-  * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn. So sánh kết quả mới, bấm **Áp dụng kịch bản +21 ngày** rồi chuyển đúng kịch bản sang bước RM duyệt.
+  * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn và so sánh. Chọn **Áp dụng kịch bản +14 ngày** và chuyển bản +14 sang RM duyệt theo đường chính của demo.
 * [x] **`SME1091` (chỉ VPBank):** bao thanh toán `P-VPB-FACT` đáp ứng 4,035 tỷ trong 54 ngày với chi phí 97,9 triệu. Các phương án 500 triệu có chi phí tuyệt đối thấp hơn nhưng để lại hơn 3,5 tỷ nhu cầu. RM có thể thử thu sớm, giãn chi hoặc vốn chủ trước khi đánh giá lại.
 * [x] **Tình huống 3 — `SME0007` (thi_truong, nhánh 4a):** biên gộp 15,24% < chi phí vận hành/doanh thu 25,14%, EBITDA âm 12/12 tháng → `do_not_borrow_structural` dù 6/14 sản phẩm qua Appendix A và đủ 5 giấy tờ chung — eligibility không đồng nghĩa affordability.
   * [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure`. Mô phỏng thu sớm mặc định với chiết khấu 2% làm nhu cầu tăng lên 1,535 tỷ. RM có thể thử giãn khoản chi hoặc bổ sung vốn chủ. `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).

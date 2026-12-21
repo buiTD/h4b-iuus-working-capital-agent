@@ -53,7 +53,9 @@ export async function goStep(page: Page, step: Step) {
 /** Open a case from the directory (or by code) and record consent through the drawer. */
 export async function openCaseWithConsent(page: Page, smeId: string) {
   await page.goto("/");
+  await expect(page.locator(".workspace-breadcrumb strong")).toBeVisible();
   const directButton = page.getByRole("button", { name: `Mở hồ sơ ${smeId}`, exact: true });
+  await page.getByRole("button", { name: "Hồ sơ & quyền truy cập", exact: true }).click();
   if (await directButton.count()) {
     await directButton.first().click();
   } else {

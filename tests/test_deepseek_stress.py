@@ -82,7 +82,7 @@ def test_stress_api_works_without_model_and_chat_degrades(
         assert request.headers["authorization"] == "Bearer test-key"
         assert body["model"] == "deepseek-flash"
         assert body["thinking"] == {"type": "disabled"}
-        assert body["max_tokens"] == 256
+        assert body["max_tokens"] == 384
         assert body["response_format"] == {"type": "json_object"}
         assert "largest_collection_id" in body["messages"][-1]["content"]
         assert "primary_repayment_id" in body["messages"][-1]["content"]

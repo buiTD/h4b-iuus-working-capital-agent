@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import logging
-import os
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
+from statistics import median
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.cashflow.engine import CashflowAnalysisEngine
@@ -30,6 +34,7 @@ from app.mocks.cic import MockCICService
 from app.mocks.core_banking import MockCoreBankingService
 from app.mocks.einvoice import MockEInvoiceService
 from app.mocks.models import CICReportResponse, CoreBankingResponse, EInvoiceResponse, Provenance
+from app.mocks.simulation import MockCondition, simulate_dependency
 from app.openapi_docs import install_openapi
 from app.review.models import (
     CustomerAdvisoryOut,
@@ -49,7 +54,21 @@ from app.rules.models import (
     ProductEligibilityResult,
     ProductNotFoundError,
 )
+from app.runtime_db import application_database_location, shared_database
+from app.security.access import (
+    Assignment,
+    Credentials,
+    Identity,
+    access_store,
+    action_actor,
+    assigned_cases,
+    auth_required,
+    bearer_token,
+    require_case_access,
+    require_identity,
+)
 from app.security.consent import (
+    ALL_CONSENT_SCOPES,
     CONSENT_TOKEN_HEADER,
     ConsentGrantOut,
     ConsentRecord,
@@ -68,8 +87,33 @@ from app.security.consent import (
 from app.security.pii import redact_text_for_log
 from app.stress.models import StressPresetResponse, StressTestRequest, StressTestResponse
 from app.stress.orchestrator import StressTestOrchestrator
+from app.workspace import (
+    HandoverFact,
+    HandoverMode,
+    HandoverOut,
+    MonitoringEvent,
+    PortfolioCase,
+    PortfolioOut,
+    ProductivityOut,
+    SavedScenario,
+    WorkspaceAlert,
+    WorkspaceStore,
+    latest_publication,
+    monitor,
+    portfolio_baseline,
+    prioritize_handover,
+)
 
 logger = logging.getLogger("h4b_wc_agent")
+
+
+@lru_cache(maxsize=8)
+def _workspace_store(location: str) -> WorkspaceStore:
+    return WorkspaceStore(location)
+
+
+def get_workspace_store() -> WorkspaceStore:
+    return _workspace_store(application_database_location())
 
 
 def get_db_path(request: Request) -> Path:
@@ -82,7 +126,7 @@ def get_consent_store(request: Request) -> ConsentStore:
     """Return the app's consent store, separate from the read-only case dataset."""
     store = request.app.state.consent_store
     if store is None:
-        store = ConsentStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+        store = ConsentStore(application_database_location())
         request.app.state.consent_store = store
     return store
 
@@ -119,7 +163,7 @@ def get_trace_store(request: Request) -> ScenarioTraceStore:
     """Return the app's ScenarioTraceStore, lazily bound to H4B_APP_DB."""
     store = request.app.state.trace_store
     if store is None:
-        store = ScenarioTraceStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+        store = ScenarioTraceStore(application_database_location())
         request.app.state.trace_store = store
     return store
 
@@ -184,7 +228,14 @@ def _build_customer_advisory(
             top_option["original_amount_vnd"] = estimated_amount
             top_option["amount_vnd"] = override_amount
             # Cost and readiness belong to the engine-sized terms in the snapshot.
-            for field in ("estimated_cost_vnd", "draw_date", "payoff_date", "days_used"):
+            for field in (
+                "estimated_cost_vnd",
+                "draw_date",
+                "payoff_date",
+                "days_used",
+                "pricing_evidence",
+                "score_evidence",
+            ):
                 top_option[field] = None
             top_option["repayment_sources"] = []
             top_option["ready"] = False
@@ -234,13 +285,19 @@ def _build_customer_advisory(
         ),
     )
 
-    with get_readonly_connection(resolved_db) as conn:
-        doc_rows = conn.execute(
-            "SELECT ten_ho_so, trang_thai FROM credit_file_items WHERE sme_id = ?",
-            (session.sme_id,),
-        ).fetchall()
-    missing_docs = [str(r["ten_ho_so"]) for r in doc_rows if str(r["trang_thai"]) == "thieu"]
-    available_docs = [str(r["ten_ho_so"]) for r in doc_rows if str(r["trang_thai"]) != "thieu"]
+    if "checklist" in analysis:
+        checklist = analysis["checklist"]
+        missing_docs = [str(doc["ten_ho_so"]) for doc in checklist if doc["missing"]]
+        available_docs = [str(doc["ten_ho_so"]) for doc in checklist if not doc["missing"]]
+    else:
+        # Compatibility for revisions created before the checklist was part of the analysis.
+        with get_readonly_connection(resolved_db) as conn:
+            doc_rows = conn.execute(
+                "SELECT ten_ho_so, trang_thai FROM credit_file_items WHERE sme_id = ?",
+                (session.sme_id,),
+            ).fetchall()
+        missing_docs = [str(r["ten_ho_so"]) for r in doc_rows if str(r["trang_thai"]) == "thieu"]
+        available_docs = [str(r["ten_ho_so"]) for r in doc_rows if str(r["trang_thai"]) != "thieu"]
 
     approve_entry = next(
         (
@@ -250,19 +307,15 @@ def _build_customer_advisory(
         ),
         None,
     )
-    publish_entry = (
-        next(
-            (
-                e
-                for e in reversed(session.audit_trail)
-                if e.action == "publish" and e.revision_no == revision_no
-            ),
-            None,
-        )
-        if session.published_revision == revision_no
-        else None
+    publish_entry = next(
+        (
+            e
+            for e in reversed(session.audit_trail)
+            if e.action == "publish" and e.revision_no == revision_no
+        ),
+        None,
     )
-    exported_status = "published" if session.published_revision == revision_no else "approved"
+    exported_status = "published" if publish_entry else "approved"
 
     return CustomerAdvisoryOut(
         session_id=session.session_id,
@@ -316,10 +369,15 @@ def get_review_store(request: Request) -> ReviewStore:
     """Return the app's ReviewStore, lazily bound to H4B_APP_DB (separate from dataset)."""
     store = request.app.state.review_store
     if store is None:
-        store = ReviewStore(os.environ.get("H4B_APP_DB", "h4b_app.sqlite"))
+        store = ReviewStore(application_database_location())
         request.app.state.review_store = store
     header = request.headers.get(REVIEW_STATE_HEADER)
-    if header and not getattr(request.state, "review_rehydrated", False):
+    if (
+        header
+        and not store.shared
+        and not auth_required()
+        and not getattr(request.state, "review_rehydrated", False)
+    ):
         # Serverless: the session may have been created on another instance.
         request.state.review_rehydrated = True
         settings = load_settings(request.app.state.explicit_db_path)
@@ -356,20 +414,85 @@ def create_app(
             "Backend API & simulated external services (CIC, Core Banking, e-Invoice) "
             "reading synthetic dataset via H4B_DATA_DB in read-only mode."
         ),
+        dependencies=[Depends(require_identity)],
     )
 
     store = consent_store
-    if store is None and db_path is not None:
-        store = ConsentStore()
+    if store is None and db_path is not None and not shared_database():
+        store = (
+            ConsentStore() if not auth_required() else ConsentStore(application_database_location())
+        )
     application.state.consent_store = store
     application.state.explicit_db_path = db_path
     application.state.review_store = review_store
     application.state.trace_store = trace_store
 
+    @application.exception_handler(RequestValidationError)
+    async def handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path == "/api/v1/auth/session":
+            return JSONResponse(
+                status_code=422, content={"detail": "Thông tin đăng nhập không hợp lệ."}
+            )
+        return await request_validation_exception_handler(request, exc)
+
+    @application.get("/api/v1/auth/config", tags=["workspace access"])
+    def workspace_config() -> dict[str, bool]:
+        return {"login_required": auth_required(), "shared_database": shared_database()}
+
+    @application.post("/api/v1/auth/session", tags=["workspace access"])
+    def workspace_login(credentials: Credentials) -> dict[str, str]:
+        if not auth_required():
+            raise HTTPException(404, "Workspace đang ở chế độ mô phỏng.")
+        token = access_store().login(credentials)
+        if token is None:
+            raise HTTPException(401, "Sai tên tài khoản hoặc mật khẩu.")
+        return {"token": token}
+
+    @application.delete("/api/v1/auth/session", tags=["workspace access"])
+    def workspace_logout(request: Request) -> dict[str, bool]:
+        if auth_required():
+            access_store().logout(bearer_token(request))
+        return {"signed_out": True}
+
+    @application.get("/api/v1/auth/me", tags=["workspace access"])
+    def workspace_identity(request: Request) -> dict[str, Any]:
+        identity: Identity | None = getattr(request.state, "identity", None)
+        return {
+            "username": identity.username if identity else "sandbox",
+            "role": identity.role if identity else "sandbox",
+            "cases": assigned_cases(request),
+            "workspace_storage": (
+                "shared"
+                if shared_database()
+                else "temporary"
+                if consent_mode() == "token"
+                else "local"
+            ),
+        }
+
+    @application.post("/api/v1/auth/assignments", tags=["workspace access"])
+    def workspace_assign(
+        assignment: Assignment,
+        request: Request,
+        resolved_db: Annotated[Path, Depends(get_db_path)],
+    ) -> dict[str, bool]:
+        identity: Identity | None = getattr(request.state, "identity", None)
+        if identity is None or identity.role != "admin":
+            raise HTTPException(403, "Chỉ quản trị viên được phân công hồ sơ.")
+        AppendixARuleEngine(resolved_db).load_case(assignment.sme_id)
+        if not access_store().assign(assignment):
+            raise HTTPException(404, "Không tìm thấy tài khoản RM hoặc Reviewer.")
+        return {"assigned": True}
+
     @application.middleware("http")
     async def redact_request_logs(request: Request, call_next: Any) -> Any:
         # Consent tokens let any serverless instance verify consent recorded elsewhere.
-        with presented_consents(parse_consent_tokens(request.headers.get(CONSENT_TOKEN_HEADER))):
+        tokens = (
+            ()
+            if auth_required() or shared_database()
+            else parse_consent_tokens(request.headers.get(CONSENT_TOKEN_HEADER))
+        )
+        with presented_consents(tokens):
             response = await call_next(request)
         safe_path = redact_text_for_log(str(request.url.path))
         logger.info("%s %s -> %s", request.method, safe_path, response.status_code)
@@ -482,6 +605,7 @@ def create_app(
     )
     def record_consent(
         payload: ConsentRequest,
+        request: Request,
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
     ) -> ConsentGrantOut:
         """Record consent for CIC, Core Banking and e-Invoice access.
@@ -489,6 +613,8 @@ def create_app(
         The response carries ``consent_token``. Send it back in the ``X-H4B-Consent``
         header so that every server instance (serverless) can verify the consent.
         """
+        require_case_access(request, payload.sme_id.strip())
+        action_actor(request, payload.granted_by, "rm")
         record = active_store.record_consent(
             sme_id=payload.sme_id,
             scopes=payload.scopes,
@@ -578,10 +704,14 @@ def create_app(
     )
     def get_mock_cic(
         sme_id: str,
+        response: Response,
         resolved_db: Annotated[Path, Depends(get_db_path)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        simulation: MockCondition = "normal",
     ) -> CICReportResponse:
         """Fetch simulated CIC credit report (requires 'cic' consent)."""
+        require_consents(active_store, sme_id, ("cic",))
+        simulate_dependency(response, simulation)
         return MockCICService(resolved_db, active_store).get_report(sme_id)
 
     @application.get(
@@ -591,11 +721,15 @@ def create_app(
     )
     def get_mock_core_banking(
         sme_id: str,
+        response: Response,
         resolved_db: Annotated[Path, Depends(get_db_path)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         recent_limit: Annotated[int, Query(ge=0, le=100)] = 20,
+        simulation: MockCondition = "normal",
     ) -> CoreBankingResponse:
         """Fetch simulated Core Banking snapshot (requires 'core_banking' consent)."""
+        require_consents(active_store, sme_id, ("core_banking",))
+        simulate_dependency(response, simulation)
         return MockCoreBankingService(resolved_db, active_store).get_snapshot(
             sme_id, recent_limit=recent_limit
         )
@@ -607,11 +741,15 @@ def create_app(
     )
     def get_mock_einvoice(
         sme_id: str,
+        response: Response,
         resolved_db: Annotated[Path, Depends(get_db_path)],
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         top_n: Annotated[int, Query(ge=1, le=50)] = 10,
+        simulation: MockCondition = "normal",
     ) -> EInvoiceResponse:
         """Fetch simulated e-Invoice & AR/AP snapshot (requires 'e_invoice' consent)."""
+        require_consents(active_store, sme_id, ("e_invoice",))
+        simulate_dependency(response, simulation)
         return MockEInvoiceService(resolved_db, active_store).get_summary(sme_id, top_n=top_n)
 
     @application.get(
@@ -956,6 +1094,8 @@ def create_app(
     ) -> ReviewSessionOut:
         """Snapshot the current analysis into a draft review session (BR-10)."""
         normalized_sme = payload.sme_id.strip()
+        require_case_access(request, normalized_sme)
+        actor = action_actor(request, payload.created_by, "rm")
         require_consents(active_store, normalized_sme, ("core_banking", "cic", "e_invoice"))
         if (payload.invoice_id is None) != (payload.delay_days is None):
             raise HTTPException(
@@ -988,7 +1128,7 @@ def create_app(
         store = get_review_store(request)
         return store.create_session(
             normalized_sme,
-            payload.created_by,
+            actor,
             analysis.model_dump(mode="json"),
             scenario=scenario_meta,
         )
@@ -1021,6 +1161,7 @@ def create_app(
     ) -> ReviewSessionOut:
         """Load a review session with revisions and audit trail."""
         session = get_review_store(request).get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_case_access(request, session.sme_id)
         require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
         return session
 
@@ -1041,7 +1182,7 @@ def create_app(
         return get_review_store(request).act(
             session_id.strip(),
             "submit",
-            payload.actor,
+            action_actor(request, payload.actor, "rm"),
             payload.reason,
             expected_sme_id=sme_id,
         )
@@ -1071,7 +1212,7 @@ def create_app(
         return get_review_store(request).act(
             session_id.strip(),
             "edit",
-            payload.actor,
+            action_actor(request, payload.actor, "rm"),
             overrides=overrides,
             note=payload.note,
             expected_sme_id=sme_id,
@@ -1093,6 +1234,8 @@ def create_app(
         """Re-run analysis under a new scenario, create revision, and reset to draft."""
         store = get_review_store(request)
         session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_case_access(request, session.sme_id)
+        actor = action_actor(request, payload.actor, "rm")
         require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
         if (payload.invoice_id is None) != (payload.delay_days is None):
             raise HTTPException(
@@ -1134,7 +1277,7 @@ def create_app(
         return store.act(
             session_id.strip(),
             "scenario_change",
-            payload.actor,
+            actor,
             reason=payload.reason or default_reason,
             expected_sme_id=sme_id,
             analysis_payload=analysis.model_dump(mode="json"),
@@ -1158,7 +1301,7 @@ def create_app(
         return get_review_store(request).act(
             session_id.strip(),
             "return",
-            payload.actor,
+            action_actor(request, payload.actor, "reviewer"),
             payload.reason,
             expected_sme_id=sme_id,
         )
@@ -1182,6 +1325,7 @@ def create_app(
         """
         store = get_review_store(request)
         session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_case_access(request, session.sme_id)
         require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
         missing_docs = [
             str(doc)
@@ -1196,7 +1340,7 @@ def create_app(
         return store.act(
             session_id.strip(),
             "approve",
-            payload.actor,
+            action_actor(request, payload.actor, "reviewer"),
             f"{confirmations} {note}" if note else confirmations,
             expected_sme_id=sme_id,
             missing_documents=missing_docs,
@@ -1218,11 +1362,12 @@ def create_app(
         """Mark the approved advice ready to share with the SME."""
         store = get_review_store(request)
         session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
+        require_case_access(request, session.sme_id)
         require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
         return store.act(
             session_id.strip(),
             "publish",
-            payload.actor,
+            action_actor(request, payload.actor, "rm"),
             payload.reason,
             expected_sme_id=sme_id,
             expected_revision=payload.revision_no,
@@ -1248,12 +1393,19 @@ def create_app(
                 )
             ),
         ] = "current",
+        revision_no: Annotated[
+            int | None, Query(ge=1, description="Chỉ xem phiên bản đã chốt này.")
+        ] = None,
     ) -> CustomerAdvisoryOut:
         """Export the customer-facing advisory strictly from an approved/published revision."""
         store = get_review_store(request)
         session, rev_id, rev_no, note, rev_payload = store.get_approved_revision_for_export(
-            session_id.strip(), expected_sme_id=sme_id, published=revision == "published"
+            session_id.strip(),
+            expected_sme_id=sme_id,
+            published=revision == "published",
+            revision_no=revision_no,
         )
+        require_case_access(request, session.sme_id)
         consent_ids = collect_consent_ids(
             active_store, session.sme_id, ("core_banking", "cic", "e_invoice")
         )
@@ -1266,6 +1418,254 @@ def create_app(
             consent_ids=consent_ids,
             resolved_db=resolved_db,
         )
+
+    @application.get("/api/v1/workspace/portfolio", response_model=PortfolioOut, tags=["workspace"])
+    def workspace_portfolio(
+        request: Request,
+        resolved_db: Annotated[Path, Depends(get_db_path)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=25)] = 10,
+    ) -> PortfolioOut:
+        cases = assigned_cases(request)
+        rows: list[PortfolioCase] = []
+        for sme_id in cases[offset : offset + limit]:
+            row = PortfolioCase(sme_id=sme_id)
+            rows.append(row)
+            try:
+                require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+                row.consented = True
+                stat = resolved_db.stat()
+                baseline = portfolio_baseline(resolved_db, stat.st_mtime_ns, sme_id)
+                row.funding_need_vnd = baseline.funding_need_vnd
+                row.shortage_within_30_days = baseline.shortage_within_30_days
+                row.missing_documents = baseline.missing_documents
+                row.repayment_warning = baseline.repayment_warning
+                row.awaiting_review = get_review_store(request).has_pending_review(sme_id)
+                row.open_alerts = get_workspace_store().unresolved_count(sme_id)
+            except ConsentRequiredError:
+                continue
+            except (SMENotFoundError, ValueError):
+                row.unavailable = True
+        return PortfolioOut(
+            assigned=len(cases),
+            offset=offset,
+            cases=rows,
+            next_offset=offset + limit if offset + limit < len(cases) else None,
+            visible_financial_cases=sum(row.funding_need_vnd is not None for row in rows),
+            shortage_within_30_days=sum(row.shortage_within_30_days is True for row in rows),
+            awaiting_review=sum(row.awaiting_review is True for row in rows),
+            missing_documents=sum(row.missing_documents is True for row in rows),
+            repayment_warning=sum(row.repayment_warning is True for row in rows),
+            needs_reassessment=sum(bool(row.open_alerts) for row in rows),
+        )
+
+    @application.get(
+        "/api/v1/workspace/{sme_id}/scenarios",
+        response_model=list[SavedScenario],
+        tags=["workspace"],
+    )
+    def workspace_scenarios(
+        sme_id: str,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> list[SavedScenario]:
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        return get_workspace_store().scenarios(sme_id)
+
+    @application.post(
+        "/api/v1/workspace/{sme_id}/scenarios",
+        response_model=SavedScenario,
+        status_code=201,
+        tags=["workspace"],
+    )
+    def workspace_save_scenario(
+        sme_id: str,
+        payload: StressTestRequest,
+        request: Request,
+        orchestrator: Annotated[StressTestOrchestrator, Depends(get_stress_orchestrator)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> SavedScenario:
+        actor = action_actor(request, "RM sandbox", "rm")
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        result = post_stress_test(sme_id, payload, orchestrator, active_store)
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        return get_workspace_store().save_scenario(actor, payload, result)
+
+    @application.get(
+        "/api/v1/workspace/{sme_id}/alerts", response_model=list[WorkspaceAlert], tags=["workspace"]
+    )
+    def workspace_alerts(
+        sme_id: str,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> list[WorkspaceAlert]:
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        return get_workspace_store().alerts(sme_id)
+
+    @application.post(
+        "/api/v1/workspace/{sme_id}/events",
+        response_model=WorkspaceAlert,
+        status_code=201,
+        tags=["workspace"],
+    )
+    def workspace_simulate(
+        sme_id: str,
+        payload: MonitoringEvent,
+        request: Request,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> WorkspaceAlert:
+        actor = action_actor(request, "RM sandbox", "rm")
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        try:
+            sessions = (
+                []
+                if payload.kind == "consent_revoked"
+                else get_review_store(request).list_sessions_for_sme(sme_id)
+            )
+            alert = monitor(engine, sme_id, payload, actor, sessions)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if payload.kind == "consent_revoked":
+            active_store.revoke_all(sme_id)
+        else:
+            require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        return get_workspace_store().save_alert(alert)
+
+    @application.post(
+        "/api/v1/workspace/{sme_id}/alerts/{alert_id}/acknowledge",
+        response_model=WorkspaceAlert,
+        tags=["workspace"],
+    )
+    def workspace_acknowledge(
+        sme_id: str,
+        alert_id: str,
+        request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+    ) -> WorkspaceAlert:
+        actor = action_actor(request, "RM sandbox", "rm")
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        alert = get_workspace_store().acknowledge(sme_id, alert_id, actor)
+        if alert is None:
+            raise HTTPException(404, "Không tìm thấy cảnh báo của hồ sơ.")
+        return alert
+
+    @application.get(
+        "/api/v1/workspace/{sme_id}/productivity",
+        response_model=ProductivityOut,
+        tags=["workspace"],
+    )
+    def workspace_productivity(
+        sme_id: str,
+        request: Request,
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        traces: Annotated[ScenarioTraceStore, Depends(get_trace_store)],
+    ) -> ProductivityOut:
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        sessions = get_review_store(request).list_sessions_for_sme(sme_id)
+        completed_minutes = [
+            max(
+                0,
+                (
+                    datetime.fromisoformat(first_publish)
+                    - datetime.fromisoformat(session.created_at)
+                ).total_seconds()
+                / 60,
+            )
+            for session in sessions
+            if (
+                first_publish := next(
+                    (
+                        entry.created_at
+                        for entry in session.audit_trail
+                        if entry.action == "publish"
+                    ),
+                    None,
+                )
+            )
+            is not None
+        ]
+        evidence = traces.list_for_sme(sme_id, limit=100)
+        return ProductivityOut(
+            started_sessions=len(sessions),
+            published_sessions=len(completed_minutes),
+            published_completion_count=len(completed_minutes),
+            median_elapsed_minutes=round(median(completed_minutes), 2)
+            if completed_minutes
+            else None,
+            revisions=sum(len(session.revisions) for session in sessions),
+            ai_traces_in_sample=len(evidence),
+            provider_calls_in_sample=sum(trace.model_usage is not None for trace in evidence),
+        )
+
+    @application.post(
+        "/api/v1/workspace/{sme_id}/handover",
+        response_model=HandoverOut,
+        tags=["workspace"],
+    )
+    def workspace_handover(
+        sme_id: str,
+        request: Request,
+        engine: Annotated[CashflowAnalysisEngine, Depends(get_cashflow_engine)],
+        active_store: Annotated[ConsentStore, Depends(get_consent_store)],
+        traces: Annotated[ScenarioTraceStore, Depends(get_trace_store)],
+        mode: HandoverMode = "handover",
+    ) -> HandoverOut:
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        analysis = engine.analyze(sme_id)
+        sessions = get_review_store(request).list_sessions_for_sme(sme_id)
+        published = latest_publication(sessions)
+        alerts = get_workspace_store().alerts(sme_id)
+        facts: list[HandoverFact] = []
+        if mode in {"summary", "handover"}:
+            facts.append(
+                HandoverFact(
+                    source="analysis",
+                    reference=sme_id,
+                    text=(
+                        "Nhu cầu vốn 26 tuần theo dữ liệu gốc: "
+                        f"{analysis.forecast.funding_need_26w_vnd:,} đ."
+                    ),
+                )
+            )
+        if mode in {"changes", "pending", "handover"}:
+            for alert in [item for item in alerts if not item.resolved_at][:4]:
+                delta = (
+                    f" Chênh nhu cầu vốn {alert.funding_delta_vnd:+,} đ."
+                    if alert.funding_delta_vnd is not None
+                    else ""
+                )
+                facts.append(
+                    HandoverFact(
+                        source="alerts", reference=alert.alert_id, text=alert.explanation + delta
+                    )
+                )
+        if mode in {"pending", "handover"}:
+            for document in analysis.missing_credit_docs[:5]:
+                facts.append(
+                    HandoverFact(
+                        source="analysis", reference=sme_id, text=f"Cần bổ sung {document}."
+                    )
+                )
+            for session in [item for item in sessions if item.status == "in_review"][:3]:
+                facts.append(
+                    HandoverFact(
+                        source="history",
+                        reference=session.session_id,
+                        text=f"Phiên {session.session_id} đang chờ duyệt.",
+                    )
+                )
+        if published and mode in {"summary", "changes", "handover"}:
+            session, rev_no = published
+            facts.append(
+                HandoverFact(
+                    source="history",
+                    reference=f"{session.session_id}@{rev_no}",
+                    text=f"Bản tư vấn đã gửi gần nhất là phiên bản {rev_no}.",
+                )
+            )
+        result = prioritize_handover(facts, mode, sme_id=sme_id, traces=traces, client=LLMClient())
+        require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
+        return result
 
     install_openapi(application)
     return application

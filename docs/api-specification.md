@@ -584,6 +584,8 @@ MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các
 |---|---|---|
 | `H4B_DATA_DB` | — (Vercel: dataset đóng gói) | Dataset SQLite read-only |
 | `H4B_APP_DB` | `./h4b_app.sqlite` (Vercel: `/tmp/h4b_app.sqlite`) | Consent, review, trace |
+| `H4B_APP_DATABASE_URL` | trống | DSN PostgreSQL cho trạng thái dùng chung |
+| `H4B_AUTH_MODE` | `sandbox` | `required` bật tài khoản, phân công và vai trò |
 | `H4B_CONSENT_MODE` | `store` (Vercel: `token`) | Mục 2.2 |
 | `H4B_REVIEW_FOUR_EYES` | tắt | `1` bắt buộc RM phê duyệt khác RM gửi duyệt |
 | `H4B_STATE_SECRET` | khóa sandbox | Khóa ký token. **Đặt trên Vercel** (Project → Settings → Environment Variables) |
@@ -597,3 +599,26 @@ MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các
 
 - `pytest` — unit + API, gồm `tests/test_stateless_instances.py` (consent/review qua 2 instance), `tests/test_openapi_contract.py` (OpenAPI không lệch code).
 - `cd frontend && npm run test:e2e:serverless` — Playwright chạy 6 màn hình trên 2 backend có DB riêng sau proxy luân phiên (giả lập Vercel).
+
+## 16. Danh mục, phân quyền và lịch sử
+
+Chế độ `H4B_AUTH_MODE=required` xác thực Bearer token. Mọi thao tác theo hồ sơ xác minh phân công trên backend. Mọi truy xuất dữ liệu được bảo vệ vẫn cần consent phù hợp. Reviewer phê duyệt hoặc trả lại. RM chịu trách nhiệm ghi nhận consent, tạo, sửa, gửi duyệt và chốt. Người thao tác audit lấy từ phiên đăng nhập.
+
+| HTTP | Route | Kết quả hoặc hành động |
+| --- | --- | --- |
+| GET | `/api/v1/auth/config` | Chế độ đăng nhập và trạng thái cấu hình DB dùng chung |
+| POST / DELETE | `/api/v1/auth/session` | Đăng nhập nhận token 8 giờ / thu hồi phiên |
+| GET | `/api/v1/auth/me` | Vai trò, hồ sơ được giao và chế độ lưu trữ |
+| POST | `/api/v1/auth/assignments` | Admin gán tài khoản RM/Reviewer với SME |
+| GET | `/api/v1/workspace/portfolio?offset=0&limit=8` | Hồ sơ được giao và chỉ số có dữ liệu trên trang |
+| GET / POST | `/api/v1/workspace/{sme_id}/scenarios` | Tải kịch bản đã lưu / chạy lại và lưu theo giả định |
+| GET | `/api/v1/workspace/{sme_id}/alerts` | Cảnh báo đã đối chiếu |
+| POST | `/api/v1/workspace/{sme_id}/events` | Chạy một sự kiện mô phỏng |
+| POST | `/api/v1/workspace/{sme_id}/alerts/{alert_id}/acknowledge` | Ghi người và thời điểm xác nhận xử lý |
+| GET | `/api/v1/workspace/{sme_id}/productivity` | Số phiên, bản lưu, thời gian từ lúc tạo đến lần chốt đầu và lượt gọi AI quan sát |
+| POST | `/api/v1/workspace/{sme_id}/handover?mode=handover` | Dữ kiện có nguồn. Mode gồm `summary`, `changes`, `pending`, `handover` |
+| GET | `/api/v1/review/sessions/{session_id}/customer-advisory?revision_no=1&sme_id=SME0009` | Xuất đúng phiên bản từng được chốt |
+
+`ReviewSessionOut.revisions[].snapshot` mang nhu cầu vốn, vùng đệm, phương án, chi phí, ngày trả, giả định và chứng từ từ bản lưu. `CashflowForecast.calculation` và `ProductOptionEvaluation.pricing_evidence/score_evidence` cung cấp dữ kiện tính toán.
+
+Ba mock API nhận `simulation=normal|timeout_once|timeout|unavailable|stale|conflict` sau kiểm tra consent. `timeout_once` mô phỏng thành công ở lần thử lại. `timeout` và `unavailable` trả 504/503 cùng gợi ý thử lại. `stale` và `conflict` trả 409 và yêu cầu đối chiếu lại.

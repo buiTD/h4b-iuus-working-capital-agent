@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import sqlite3
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
 from typing import Literal
 
 from app.llm.models import ModelUsage, ScenarioTraceOut
+from app.runtime_db import RuntimeStore
 from app.security.pii import redact_text_for_log
 
 SCHEMA_SQL = """
@@ -43,14 +42,7 @@ class ScenarioTraceStore:
     """Persist PII-safe AI scenario parsing, fallback, and timeout traces per SME."""
 
     def __init__(self, db_path: Path | str = ":memory:") -> None:
-        self._db_path = str(db_path)
-        if self._db_path != ":memory:":
-            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._lock = Lock()
-        self._conn.executescript(SCHEMA_SQL)
-        self._conn.commit()
+        self._db = RuntimeStore(db_path, SCHEMA_SQL, named_rows=True)
 
     def record(
         self,
@@ -84,8 +76,8 @@ class ScenarioTraceStore:
         safe_invoice_id = redact_text_for_log(parsed_invoice_id) or None
         broken_int = None if repayment_broken is None else int(repayment_broken)
         risk_int = None if risk_increased is None else int(risk_increased)
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self._db.transaction() as conn:
+            conn.execute(
                 """
                 INSERT INTO ai_scenario_traces (
                     trace_id, sme_id, question_masked, mode, status, model_name,
@@ -111,7 +103,7 @@ class ScenarioTraceStore:
                 ),
             )
             if model_usage is not None:
-                self._conn.execute(
+                conn.execute(
                     "INSERT INTO ai_model_usage(trace_id, payload) VALUES (?, ?)",
                     (trace_id, model_usage.model_dump_json()),
                 )
@@ -137,8 +129,8 @@ class ScenarioTraceStore:
         """Return newest traces strictly matching sme_id."""
         normalized_sme = sme_id.strip()
         bounded = max(1, min(limit, 100))
-        with self._lock:
-            rows = self._conn.execute(
+        with self._db.transaction() as conn:
+            rows = conn.execute(
                 """
                 SELECT ai_scenario_traces.trace_id, sme_id, question_masked, mode, status,
                        model_name, action, parsed_invoice_id, parsed_delay_days, repayment_broken,

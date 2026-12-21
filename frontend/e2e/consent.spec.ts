@@ -5,6 +5,7 @@ test.describe("Consent gate (BR-12, UC-06)", () => {
     // Backend chạy một tiến trình (store mode) có thể còn consent từ test trước.
     await page.request.post("/api/v1/consent/SME0009/revoke");
     await page.goto("/");
+    await goStep(page, "Hồ sơ & quyền truy cập");
     await expect(page.locator(".top-consent")).toHaveText("Chưa cấp quyền");
     await page.getByRole("navigation", { name: "Các bước tư vấn" }).getByRole("button", { name: "Dự báo dòng tiền" }).click();
     await expect(page.getByRole("dialog").getByText("Nguồn dữ liệu được phép")).toBeVisible();

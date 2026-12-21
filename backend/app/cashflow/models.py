@@ -42,6 +42,32 @@ class DeferredPayable(BaseModel):
     revised_due_date: str
 
 
+class ForecastEvidence(BaseModel):
+    monthly_operating_expense_vnd: int
+    buffer_days: int
+    buffer_floor_vnd: int
+    buffer_rounding_vnd: int
+    funding_rounding_vnd: int
+
+
+class FinancialShock(BaseModel):
+    """One hypothetical update applied to a working copy of the case inputs."""
+
+    kind: Literal[
+        "payment_received",
+        "unexpected_expense",
+        "revenue_decline",
+        "credit_changed",
+        "document_expired",
+    ]
+    invoice_id: str | None = Field(default=None, max_length=64)
+    amount_vnd: int | None = Field(default=None, ge=1, le=100_000_000_000)
+    week: int = Field(default=1, ge=1, le=26)
+    percent: int | None = Field(default=None, ge=1, le=100)
+    credit_group: int | None = Field(default=None, ge=1, le=5)
+    document_code: str | None = Field(default=None, max_length=40)
+
+
 class CashflowForecast(BaseModel):
     """26-week Reference Cash Position output separating factual deficit and buffer."""
 
@@ -59,6 +85,7 @@ class CashflowForecast(BaseModel):
     buffer_breach_weeks: list[int] = Field(default_factory=list)
     recovers_above_buffer_after_13w: bool = False
     decision_branch: DecisionBranch | None = None
+    calculation: ForecastEvidence | None = None
     provenance: Provenance
 
 
@@ -141,6 +168,27 @@ class ScreeningCounts(BaseModel):
     repayment_ready: int
 
 
+class PricingEvidence(BaseModel):
+    calculation_days: int
+    interest_rate_annual: float
+    fee_rate: float
+    interest_vnd: int
+    fee_vnd: int
+    uses_estimated_days: bool = False
+
+
+class ScoreComponent(BaseModel):
+    metric: Literal["coverage", "cost", "speed", "tenor"]
+    weight_percent: int
+    points: float
+
+
+class ScoreEvidence(BaseModel):
+    total: int
+    components: list[ScoreComponent]
+    tenor_penalty_points: int = 0
+
+
 class ProductOptionEvaluation(BaseModel):
     """Sizing, timing, pricing, and post-payoff feasibility for a single product."""
 
@@ -163,11 +211,13 @@ class ProductOptionEvaluation(BaseModel):
     days_used: int | None = None
     annual_rate: float | None = None
     estimated_cost_vnd: int | None = None
+    pricing_evidence: PricingEvidence | None = None
     payoff_date: str | None = None
     repayment_basis: Literal["cashflow_recovery", "named_receipts"] | None = None
     repayment_sources: list[RepaymentSource] = Field(default_factory=list)
     ready: bool = False
     score: int = 0
+    score_evidence: ScoreEvidence | None = None
     reason_gap: str = ""
     improvement_conditions: VPBankConditions | None = None
     risk_note: str

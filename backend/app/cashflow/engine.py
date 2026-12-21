@@ -16,10 +16,15 @@ from app.cashflow.models import (
     CashflowForecast,
     ChecklistItem,
     DeferredPayable,
+    FinancialShock,
+    ForecastEvidence,
     OptimizeRequest,
+    PricingEvidence,
     ProductOptionEvaluation,
     RepaymentSource,
     ScenarioResult,
+    ScoreComponent,
+    ScoreEvidence,
     ScreeningCounts,
     StructuralGate,
     VPBankConditions,
@@ -39,6 +44,8 @@ from app.rules.models import CaseProfile, FinancingProduct
 
 MILLION = Decimal(1_000_000)
 MIN_BUFFER_VND = Decimal(30_000_000)
+BUFFER_DAYS = 14
+BUFFER_ROUNDING_VND = Decimal(1000)
 MIN_LOAN_AMOUNT_VND = 50_000_000
 # Dataset conditions from recommendation-logic.md (outside Appendix A / practice set):
 # (D11) sized amount >= 50M VND; (D12) two-tier tenor control per BRD Section 8.5:
@@ -127,8 +134,8 @@ class CashflowAnalysisEngine:
         low = min(series, key=lambda row: row.balance_vnd)
         negative = [row for row in series if row.balance_vnd < 0]
         buffer = _rounded(
-            max(MIN_BUFFER_VND, Decimal(14) * Decimal(monthly_opex) / Decimal(30)),
-            Decimal(1000),
+            max(MIN_BUFFER_VND, Decimal(BUFFER_DAYS) * Decimal(monthly_opex) / Decimal(30)),
+            BUFFER_ROUNDING_VND,
         )
         gaps: list[list[int]] = []
         for row in negative:
@@ -165,6 +172,13 @@ class CashflowAnalysisEngine:
             ),
             buffer_breach_weeks=buffer_breach,
             recovers_above_buffer_after_13w=recovers_after_13w,
+            calculation=ForecastEvidence(
+                monthly_operating_expense_vnd=monthly_opex,
+                buffer_days=BUFFER_DAYS,
+                buffer_floor_vnd=int(MIN_BUFFER_VND),
+                buffer_rounding_vnd=int(BUFFER_ROUNDING_VND),
+                funding_rounding_vnd=int(MILLION),
+            ),
             provenance=Provenance(
                 source_system="reference_cash_position_engine",
                 source_tables=["working_capital_cases", "weekly_cashflow_forecast"],
@@ -212,6 +226,7 @@ class CashflowAnalysisEngine:
         scenario: tuple[str, int] | None = None,
         *,
         non_credit: OptimizeRequest | None = None,
+        shock: FinancialShock | None = None,
     ) -> CaseCashflowAnalysis:
         """Run full analysis: forecast, stress scenario, option sizing, and VPBank alternative."""
         case = self._rules.load_case(sme_id)
@@ -269,6 +284,24 @@ class CashflowAnalysisEngine:
                 non_credit, baseline, weekly, ar, ap
             )
             baseline = self.forecast(case.sme_id, weekly_override=weekly, opening_override=opening)
+        if shock and shock.kind == "credit_changed":
+            if shock.credit_group is None:
+                raise ValueError("Chọn nhóm nợ CIC mô phỏng.")
+            case = case.model_copy(update={"nhom_no_cic": shock.credit_group})
+        if shock and shock.kind == "document_expired":
+            if not any(
+                item.ma_ho_so == shock.document_code and not item.missing for item in checklist
+            ):
+                raise ValueError("Chọn một chứng từ hiện đang có trong hồ sơ.")
+            checklist = [
+                item.model_copy(update={"trang_thai": "het_han_mo_phong", "missing": True})
+                if item.ma_ho_so == shock.document_code
+                else item
+                for item in checklist
+            ]
+            missing = [item.ten_ho_so for item in checklist if item.missing]
+        if shock and shock.kind in {"unexpected_expense", "revenue_decline"}:
+            _apply_weekly_shock(weekly, shock)
         scenario_info: ScenarioResult | None = None
         if scenario is not None:
             invoice_id, days = scenario
@@ -294,12 +327,25 @@ class CashflowAnalysisEngine:
                 base_funding_need_vnd=baseline.funding_need_26w_vnd,
                 horizon_exceeded=horizon_exceeded,
             )
+        if shock and shock.kind == "payment_received":
+            selected = next((row for row in ar if str(row["invoice_id"]) == shock.invoice_id), None)
+            if selected is None or parse_int(selected["con_lai_vnd"]) <= 0:
+                raise ValueError("Chọn khoản phải thu còn dư của hồ sơ.")
+            received_date = str(weekly[0]["ngay_bat_dau"])
+            original_date = date.fromisoformat(str(selected["ngay_thu_du_kien"]))
+            advance = (date.fromisoformat(received_date) - original_date).days
+            if advance > 0:
+                raise ValueError("Khoản thu này nằm trước kỳ dự báo mô phỏng.")
+            weekly, _ = apply_invoice_delay(weekly, selected, advance)
+            selected["con_lai_vnd"] = 0
+            if scenario_info and scenario_info.invoice_id == shock.invoice_id:
+                scenario_info = None
 
         flow = (
             self.forecast(
                 case.sme_id, weekly_override=weekly, opening_override=baseline.opening_balance_vnd
             )
-            if scenario
+            if scenario or shock
             else baseline
         )
         evaluations = [
@@ -492,6 +538,7 @@ class CashflowAnalysisEngine:
         payoff: date | None = None
         cost: int | None = None
         annual: Decimal | None = None
+        pricing_evidence: PricingEvidence | None = None
         days_used: int | None = None
         repay_feasible = False
 
@@ -512,7 +559,9 @@ class CashflowAnalysisEngine:
             if recovery is not None:
                 payoff = date.fromisoformat(recovery.end)
                 days_used = max(7, (payoff - draw).days)
-                annual, cost = _price_loan(case, case_extra, product, pricing, amount, days_used)
+                annual, cost, pricing_evidence = _price_loan(
+                    case, case_extra, product, pricing, amount, days_used
+                )
                 post_pay = [w.balance_vnd for w in flow.weeks if w.end >= payoff.isoformat()]
                 repay_feasible = bool(post_pay) and min(post_pay) >= cost
                 sources = [
@@ -529,10 +578,11 @@ class CashflowAnalysisEngine:
                 sources.append(item)
                 source_total += item.amount_vnd
                 due = draw + timedelta(days=days)
-                rate, fee = _price_loan(case, case_extra, product, pricing, amount, days)
+                rate, fee, breakdown = _price_loan(case, case_extra, product, pricing, amount, days)
                 post_pay = [w.balance_vnd for w in flow.weeks if w.end >= due.isoformat()]
                 if source_total >= amount + fee and post_pay and min(post_pay) >= fee:
                     payoff, cost, annual, days_used = due, fee, rate, days
+                    pricing_evidence = breakdown
                     repay_feasible = True
                     break
 
@@ -566,7 +616,10 @@ class CashflowAnalysisEngine:
             and not beyond_tenor
         )
         est_days = min(90, tenor)
-        est_annual, est_cost = _price_loan(case, case_extra, product, pricing, amount, est_days)
+        est_annual, est_cost, estimated_pricing = _price_loan(
+            case, case_extra, product, pricing, amount, est_days
+        )
+        estimated_pricing.uses_estimated_days = True
 
         breach_after_payoff = False
         recovers_26 = True
@@ -625,6 +678,9 @@ class CashflowAnalysisEngine:
         row.days_used = days_used
         row.annual_rate = float(annual) if annual is not None else None
         row.estimated_cost_vnd = cost if cost is not None else est_cost
+        row.pricing_evidence = (
+            pricing_evidence if pricing_evidence is not None else estimated_pricing
+        )
         row.payoff_date = payoff.isoformat() if payoff else None
         row.repayment_sources = sources
         row.ready = ready
@@ -634,7 +690,7 @@ class CashflowAnalysisEngine:
         row.buffer_recovers_by_week26 = recovers_26
         if est_annual is not None and row.annual_rate is None:
             row.annual_rate = float(est_annual)
-        row.score = _score_option(
+        row.score_evidence = _score_option(
             amount=amount,
             funding_need=flow.funding_need_26w_vnd,
             cost_vnd=cost if cost is not None else est_cost,
@@ -648,6 +704,7 @@ class CashflowAnalysisEngine:
             days_used=days_used,
             tenor_days=tenor,
         )
+        row.score = row.score_evidence.total
         return row
 
     @staticmethod
@@ -761,7 +818,7 @@ def repayment_sources(
 def apply_invoice_delay(
     weekly: list[dict[str, Any]], invoice: Mapping[str, Any], days: int
 ) -> tuple[list[dict[str, Any]], str]:
-    """Shift one invoice's expected inflow into a later week exactly once (stress test)."""
+    """Move one modeled invoice receipt to a different date, preserving the amount."""
     changed = [dict(row) for row in weekly]
     original = str(invoice["ngay_thu_du_kien"])
     revised = (date.fromisoformat(original) + timedelta(days=days)).isoformat()
@@ -782,6 +839,16 @@ def apply_invoice_delay(
     return changed, revised
 
 
+def _apply_weekly_shock(weekly: list[dict[str, Any]], shock: FinancialShock) -> None:
+    row = weekly[shock.week - 1]
+    if shock.kind == "unexpected_expense" and shock.amount_vnd is not None:
+        row["chi_ky_vong_vnd"] = parse_int(row["chi_ky_vong_vnd"]) + shock.amount_vnd
+    elif shock.kind == "revenue_decline" and shock.percent is not None:
+        row["thu_ky_vong_vnd"] = parse_int(row["thu_ky_vong_vnd"]) * (100 - shock.percent) // 100
+    else:
+        raise ValueError("Nhập số tiền phát sinh hoặc tỷ lệ giảm dòng thu.")
+
+
 def _price_loan(
     case: CaseProfile,
     case_extra: sqlite3.Row,
@@ -789,7 +856,7 @@ def _price_loan(
     pricing: sqlite3.Row,
     amount: int,
     days: int,
-) -> tuple[Decimal, int]:
+) -> tuple[Decimal, int, PricingEvidence]:
     if product.nguon_tai_san == "han_muc_hien_huu":
         annual = Decimal(str(case_extra["lai_suat_han_muc_hien_huu"] or "0"))
     else:
@@ -799,8 +866,21 @@ def _price_loan(
         high = Decimal(str(pricing["lai_suat_nam_toi_da"] or "0"))
         annual = (low + (high - low) * weight).quantize(Decimal("0.0001"))
     fee_pct = Decimal(str(pricing["phi_khoan_vay_pct"] or "0"))
-    fee = _rounded(Decimal(amount) * (annual * Decimal(days) / Decimal(365) + fee_pct), Decimal(1))
-    return annual, fee
+    interest_vnd = Decimal(amount) * annual * Decimal(days) / Decimal(365)
+    fee_vnd = Decimal(amount) * fee_pct
+    total = _rounded(interest_vnd + fee_vnd, Decimal(1))
+    rounded_fee = _rounded(fee_vnd, Decimal(1))
+    return (
+        annual,
+        total,
+        PricingEvidence(
+            calculation_days=days,
+            interest_rate_annual=float(annual),
+            fee_rate=float(fee_pct),
+            interest_vnd=total - rounded_fee,
+            fee_vnd=rounded_fee,
+        ),
+    )
 
 
 def _vpbank_gap_reason(alternative: ProductOptionEvaluation, top: ProductOptionEvaluation) -> str:
@@ -875,10 +955,10 @@ def _score_option(
     self_rotate_days: int,
     days_used: int | None,
     tenor_days: int,
-) -> int:
+) -> ScoreEvidence:
     """Score 0-100 per recommendation-logic.md: coverage, cost, timeliness, tenor weights."""
     if amount <= 0 or funding_need <= 0:
-        return 0
+        return ScoreEvidence(total=0, components=[])
     urgent = days_remaining <= 4 and self_rotate_days == 0
     w_cov, w_cost, w_time, w_tenor = (
         (0.30, 0.16, 0.40, 0.14) if urgent else (0.34, 0.36, 0.16, 0.14)
@@ -892,9 +972,29 @@ def _score_option(
     score = 100.0 * (
         w_cov * coverage + w_cost * cost_score + w_time * timeliness + w_tenor * tenor_score
     )
-    if tenor_days > 0 and used > TENOR_PENALTY_THRESHOLD * tenor_days:
-        score -= TENOR_SCORE_PENALTY
-    return max(0, round(score))
+    penalty = (
+        TENOR_SCORE_PENALTY if tenor_days > 0 and used > TENOR_PENALTY_THRESHOLD * tenor_days else 0
+    )
+    return ScoreEvidence(
+        total=max(0, round(score - penalty)),
+        components=[
+            ScoreComponent(
+                metric="coverage", weight_percent=round(100 * w_cov), points=100 * w_cov * coverage
+            ),
+            ScoreComponent(
+                metric="cost", weight_percent=round(100 * w_cost), points=100 * w_cost * cost_score
+            ),
+            ScoreComponent(
+                metric="speed", weight_percent=round(100 * w_time), points=100 * w_time * timeliness
+            ),
+            ScoreComponent(
+                metric="tenor",
+                weight_percent=round(100 * w_tenor),
+                points=100 * w_tenor * tenor_score,
+            ),
+        ],
+        tenor_penalty_points=penalty,
+    )
 
 
 def _option_rank(option: ProductOptionEvaluation) -> tuple[Any, ...]:
