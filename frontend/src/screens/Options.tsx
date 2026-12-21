@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, fmtDate, fmtPct, Analysis, ChecklistItem, CreditFile, ProductOption } from "../api";
+import { api, fmtDate, fmtPct, Analysis, ChecklistItem, CreditFile, OptimizeResponse, ProductOption } from "../api";
 import DecisionBanner from "../components/DecisionBanner";
 import { COVERAGE_BAND, DECISION, labelOf } from "../labels";
 import {
@@ -19,6 +19,8 @@ interface Props {
   consented: boolean;
   onGoConsent: () => void;
   onResult: (result: Analysis) => void;
+  nonCreditContext: OptimizeResponse | null;
+  onClearNonCredit: () => void;
 }
 
 function pct(rate: number | null | undefined): string {
@@ -60,7 +62,7 @@ function ChecklistGroup({ title, items, bankRetrieved = false }: { title: string
   );
 }
 
-export default function Options({ smeId, consented, onGoConsent, onResult }: Props) {
+export default function Options({ smeId, consented, onGoConsent, onResult, nonCreditContext, onClearNonCredit }: Props) {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [creditFile, setCreditFile] = useState<CreditFile | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -107,6 +109,9 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
   }, [smeId, consented]);
 
   const top = analysis?.top_option ?? null;
+  const needDelta = nonCreditContext
+    ? nonCreditContext.funding_need_after_26w_vnd - nonCreditContext.funding_need_before_26w_vnd
+    : 0;
   const alt = analysis?.vpbank_alternative ?? null;
   const checklist = analysis?.checklist ?? [];
   const peer = alt ?? analysis?.ranked_options.find((option) => option.ma_san_pham !== top?.ma_san_pham);
@@ -160,6 +165,23 @@ export default function Options({ smeId, consented, onGoConsent, onResult }: Pro
           </div>
 
           {analysis.decision_branch && <DecisionBanner branch={analysis.decision_branch} />}
+          {nonCreditContext && (
+            <div className="card">
+              <div className="card-head">
+                <h3>Nhu cầu vốn trước và sau mô phỏng</h3>
+                <button type="button" className="btn-secondary btn-sm" onClick={onClearNonCredit}>Bỏ đối chiếu</button>
+              </div>
+              <div className="forecast-funding">
+                <div><span>Nhu cầu cơ sở</span><strong><Money value={nonCreditContext.funding_need_before_26w_vnd} /></strong></div>
+                <div><span>Nhu cầu sau mô phỏng</span><strong><Money value={nonCreditContext.funding_need_after_26w_vnd} /></strong></div>
+                <div>
+                  <span>{needDelta < 0 ? "Nhu cầu giảm" : needDelta > 0 ? "Nhu cầu tăng" : "Nhu cầu không đổi"}</span>
+                  {needDelta !== 0 && <strong><Money value={Math.abs(needDelta)} /></strong>}
+                </div>
+              </div>
+              <p className="muted small">Bảng phương án vay bên dưới dùng nhu cầu cơ sở. Dùng số sau mô phỏng để đối chiếu nếu các giả định có thể thực hiện.</p>
+            </div>
+          )}
           {analysis.structural_gate?.rm_review_required && (
             <Notice tone="danger" title="Bằng chứng lỗ cơ cấu mâu thuẫn (biên gộp và EBITDA), cần RM xem xét">
               {analysis.structural_gate.note}

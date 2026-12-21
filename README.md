@@ -187,6 +187,9 @@ Bộ test (`frontend/e2e/`) kiểm tra consent, tối ưu phi tín dụng rồi 
 
 ## 6. Kiến trúc & Nguyên tắc tuân thủ (Mục 6.4 Đề bài)
 
+* **Đối chiếu phi tín dụng:** RM có thể đưa kết quả mô phỏng sang màn so sánh trong cùng phiên làm việc. Mức nhu cầu mô phỏng hiển thị cạnh nhu cầu cơ sở. Xếp hạng tín dụng và stress-test vẫn dùng dự báo cơ sở.
+* **Xác nhận trước khi duyệt:** API yêu cầu số phiên bản hiện tại và ba xác nhận của RM về số tiền/nguồn trả, rủi ro/hồ sơ và nội dung dự kiến tư vấn. Bản sửa phải được xác nhận lại. Sau khi duyệt, RM xem trước rồi chốt đúng phiên bản tư vấn để chia sẻ.
+
 * **Read-only Dataset (`H4B_DATA_DB`):** mọi truy vấn đều mở SQLite với `?mode=ro`, đảm bảo không làm sai lệch dữ liệu gốc.
 * **Consent bắt buộc & Cách ly theo `sme_id`:** tất cả endpoint mock (`cic`, `core-banking`, `e-invoice`) đều kiểm tra `ConsentStore` theo đúng cặp `(sme_id, scope)`. Consent của SME này không bao giờ mở quyền cho SME khác.
 * **PII Masking:** mã số thuế (`SYN****009`), số tài khoản (`880***901`) và nội dung giao dịch được che trước khi trả ra hoặc ghi log.
@@ -216,7 +219,7 @@ Bộ test (`frontend/e2e/`) kiểm tra consent, tối ưu phi tín dụng rồi 
   * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn. So sánh kết quả mới, bấm **Áp dụng kịch bản +21 ngày** rồi chuyển đúng kịch bản sang bước RM duyệt.
 * [x] **Tình huống 2 — `SME1091` (chi_vpbank, nhánh 3):** chỉ xét sản phẩm VPBank; top `P-VPB-FACT` **ready** (4,035 tỷ, 54 ngày, chi phí 97,9 triệu, điểm 81); thiếu đăng ký kinh doanh + tờ khai thuế.
 * [x] **Tình huống 3 — `SME0007` (thi_truong, nhánh 4a):** biên gộp 15,24% < chi phí vận hành/doanh thu 25,14%, EBITDA âm 12/12 tháng → `do_not_borrow_structural` dù 6/14 sản phẩm qua Appendix A và đủ 5 giấy tờ chung — eligibility không đồng nghĩa affordability.
-* [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure` (thu sớm công nợ + vốn chủ rồi retest); `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).
+  * [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure`. Mô phỏng thu sớm mặc định với chiết khấu 2% làm nhu cầu tăng lên 1,535 tỷ. RM có thể thử giãn khoản chi hoặc bổ sung vốn chủ. `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).
 * [x] **Tình huống 5 — `SME1339` (hộ kinh doanh thiếu BCTC, nhánh 3):** `bctc = thieu` không bị loại tự động; định cỡ theo sao kê VND + hóa đơn điện tử; `P-VPB-OD-HDDT` **ready** (279 triệu, 58 ngày); BCTC và sao kê được gắn nhãn thiếu trong checklist tách bank/customer.
 * [x] Cả 5 tình huống chạy đủ flow: consent → diagnosis (P01–P16) → analyze (decision branch) → stress presets (+7/+14/+28) → advisory chat → review (submit → approve → publish) — script `scripts/e2e_demo.py`, kết quả `FAILURES: none`.
 

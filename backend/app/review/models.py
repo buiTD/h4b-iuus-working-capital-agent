@@ -22,10 +22,27 @@ class ReviewSessionCreate(BaseModel):
 
 
 class ReviewActionRequest(BaseModel):
-    """Generic review action (submit / return / approve / publish)."""
+    """Generic review action (submit / return)."""
 
     actor: str = Field(min_length=1, max_length=100)
     reason: str = ""
+
+
+class ReviewConfirmations(BaseModel):
+    """The RM attests to each required check on the displayed advisory revision."""
+
+    funding_and_repayment: Literal[True]
+    risks_and_documents: Literal[True]
+    customer_summary: Literal[True]
+
+
+class ReviewApproveRequest(ReviewActionRequest):
+    revision_no: int = Field(ge=1, strict=True)
+    confirmations: ReviewConfirmations
+
+
+class ReviewPublishRequest(ReviewActionRequest):
+    revision_no: int | None = Field(default=None, ge=1, strict=True)
 
 
 class ReviewEditRequest(BaseModel):

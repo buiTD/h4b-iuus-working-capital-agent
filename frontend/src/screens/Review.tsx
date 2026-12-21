@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, CustomerAdvisory, fmtDate, ReviewSession } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, CustomerAdvisory, fmtDate, ReviewConfirmations, ReviewSession } from "../api";
 import { AUDIT_ACTION, DECISION, labelOf, REVIEW_STATUS, textOf } from "../labels";
 import {
   EmptyState,
@@ -28,7 +28,7 @@ const PIPELINE: { status: Status; label: string }[] = [
   { status: "draft", label: "Bản nháp" },
   { status: "in_review", label: "Chờ duyệt" },
   { status: "approved", label: "Đã duyệt" },
-  { status: "published", label: "Đã gửi KH" },
+  { status: "published", label: "Đã chốt" },
 ];
 
 // Mirrors backend/app/review/store.py::_ALLOWED_TRANSITIONS so buttons are only enabled when valid.
@@ -41,8 +41,17 @@ const CAN: Record<string, Status[]> = {
   advisory: ["approved", "published"],
 };
 
+const APPROVAL_CHECKS: { id: keyof ReviewConfirmations; label: string }[] = [
+  { id: "funding_and_repayment", label: "Đã đối chiếu số tiền và nguồn trả nợ" },
+  { id: "risks_and_documents", label: "Đã xem rủi ro và giấy tờ còn thiếu" },
+  { id: "customer_summary", label: "Nội dung dự kiến gửi khách đúng với phương án" },
+];
+const EMPTY_CONFIRMATIONS: ReviewConfirmations = {
+  funding_and_repayment: false, risks_and_documents: false, customer_summary: false,
+};
+
 function Pipeline({ status }: { status: Status }) {
-  // "published" is the final step: mark every step, including "Đã gửi KH", as done.
+  // At publication, mark every step as complete.
   const current = status === "returned" ? 0
     : status === "published" ? PIPELINE.length
     : PIPELINE.findIndex((p) => p.status === status);
@@ -69,10 +78,15 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
   const [scenarioDelay, setScenarioDelay] = useState("14");
   const [scenarioReason, setScenarioReason] = useState("");
   const [scenarioDirty, setScenarioDirty] = useState(false);
-  const [docsAcknowledged, setDocsAcknowledged] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState("");
   const [toast, setToast] = useState("");
+  const [approval, setApproval] = useState<{ key: string; confirmations: ReviewConfirmations }>();
+  const previewPanel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (advisory) previewPanel.current?.scrollIntoView({ block: "start" });
+  }, [advisory]);
 
   // Reset cached session/advisory when switching SME profiles to prevent cross-customer leakage.
   useEffect(() => {
@@ -84,7 +98,6 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
     setEditNote("");
     setScenarioInvoice("");
     setScenarioReason("");
-    setDocsAcknowledged(false);
     setToast("");
   }, [smeId]);
 
@@ -96,6 +109,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
 
   const refresh = async (id: string) => {
     setError(null);
+    setApproval(undefined);
     setBusy("refresh");
     try {
       setSession(await api.getSession(id, smeId));
@@ -112,14 +126,21 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
 
   const wrap = (key: string, done: string, fn: () => Promise<ReviewSession>) => async () => {
     setError(null);
-    setAdvisory(null);
+    if (key !== "publish") setAdvisory(null);
     setToast("");
     setBusy(key);
     try {
       const s = await fn();
+      setApproval(undefined);
       setSession(s);
       onSession(s.session_id);
-      if (s.status === "published") onPublished();
+      if (s.status === "published") {
+        onPublished();
+        const published = s.audit_trail[s.audit_trail.length - 1];
+        setAdvisory((current) => current && s.published_revision === current.exported_revision_no
+          ? { ...current, status: "published", published_by: published?.actor ?? null, published_at: published?.created_at ?? null }
+          : null);
+      }
       setToast(done);
       if (key === "return") setReason("");
       if (key === "edit") {
@@ -127,7 +148,6 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
         setEditNote("");
       }
       if (key === "scenario") { setScenarioReason(""); setScenarioDirty(false); }
-      if (key !== "approve") setDocsAcknowledged(false);
     } catch (e) {
       setError(e);
     } finally {
@@ -137,9 +157,19 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
 
   const actorName = actor.trim();
   const sid = session?.session_id ?? sessionId ?? "";
+  const approvalKey = `${sid}:${session?.current_revision}:${session?.status}:${actorName}`;
+  const confirmations = approval?.key === approvalKey ? approval.confirmations : EMPTY_CONFIRMATIONS;
+  const approve = wrap("approve", "Đã phê duyệt phiên.", () => {
+    if (!session) throw new Error("Chưa có phiên để phê duyệt.");
+    return api.approveSession(sid, smeId, actorName, session.current_revision, confirmations);
+  });
   const create = wrap("create", "Đã tạo phiên review mới.", () => api.createSession(smeId, actorName, scenarioDraft));
   const act = (action: string, done: string) =>
     wrap(action, done, () => api.act(sid, action, actorName, reason, smeId));
+  const publish = wrap("publish", "Đã chốt bản tư vấn. Bản này sẵn sàng để chia sẻ.", () => {
+    if (!advisory) throw new Error("Hãy mở bản tư vấn trước khi chốt.");
+    return api.act(sid, "publish", actorName, "", smeId, advisory.exported_revision_no);
+  });
   const amountValue = editAmount.replace(/[^\d]/g, "");
   // The backend replaces overrides on every edit, so keep an earlier RM amount unless a new one is typed.
   const keepAmount = session?.current_payload.overrides?.amount_vnd ?? null;
@@ -173,6 +203,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
 
   const status = session?.status;
   const can = (key: string) => !!status && CAN[key].includes(status) && !busy && !!actorName;
+  const previewed = !!advisory && advisory.exported_revision_no === session?.current_revision;
   const label = (key: string, text: string) => (busy === key ? <Spinner label="Đang xử lý..." /> : text);
   const delayNum = Number(scenarioDelay);
   const delayValid = !scenarioInvoice.trim() || (Number.isInteger(delayNum) && delayNum >= 1 && delayNum <= 28);
@@ -195,7 +226,6 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
   const typedAmount = amountValue ? Number(amountValue) : null;
   const shortBy = (amount: number | null | undefined) => (amount !== null && amount !== undefined && need26 > amount ? need26 - amount : 0);
   // An approval with missing documents is allowed but must be a conscious RM decision.
-  const approveBlockedByDocs = docs.length > 0 && !docsAcknowledged;
   const sentEarlier = session?.published_revision !== null && session?.published_revision !== undefined
     && session.published_revision !== session.current_revision;
 
@@ -250,7 +280,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
                 </h3>
                 <span className="muted small">
                   {session.approved_revision ? `Đã duyệt rev ${session.approved_revision}` : "Chưa duyệt"}
-                  {session.published_revision ? ` · Đã gửi rev ${session.published_revision}` : ""}
+                  {session.published_revision ? ` · Đã chốt bản ${session.published_revision}` : ""}
                 </span>
               </div>
             </div>
@@ -300,35 +330,45 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
           </div>
           <aside className="card review-controls">
             <h3>Kiểm duyệt hồ sơ</h3>
-            {docs.length > 0 && <div><h4>Hồ sơ còn thiếu</h4><ul className="bullet-list">{docs.map((doc, index) => <li key={index}>{doc}</li>)}</ul>
-              {status === "in_review" && <label className="sim-toggle">
-                <input type="checkbox" checked={docsAcknowledged} onChange={(e) => setDocsAcknowledged(e.target.checked)} />
-                <span><strong>Tôi đã xem hồ sơ còn thiếu</strong><small>Vẫn phê duyệt bản tư vấn; danh sách thiếu được ghi vào lịch sử thao tác và gửi kèm cho khách hàng.</small></span>
-              </label>}
-            </div>}
+            {docs.length > 0 && <div><h4>Hồ sơ còn thiếu</h4><ul className="bullet-list">{docs.map((doc, index) => <li key={index}>{doc}</li>)}</ul></div>}
+            {status === "in_review" && (
+              <fieldset className="review-confirmations">
+                <legend>Xác nhận trước khi phê duyệt</legend>
+                {APPROVAL_CHECKS.map(({ id, label }) => (
+                  <label key={id} className="sim-toggle">
+                    <input type="checkbox" checked={confirmations[id]} disabled={Boolean(busy)}
+                      onChange={(event) => setApproval({
+                        key: approvalKey, confirmations: { ...confirmations, [id]: event.target.checked },
+                      })} />
+                    <span>
+                      {label}
+                      {id === "risks_and_documents" && docs.length > 0 && (
+                        <small>Danh sách giấy tờ còn thiếu sẽ đi kèm bản tư vấn.</small>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
             {!can("advisory") && <p className="muted small">Bản tư vấn cho khách mở sau khi phiên hiện tại được duyệt.</p>}
             <div className="action-bar">
               <button type="button" onClick={act("submit", "Đã gửi phiên đi duyệt.")} disabled={!can("submit")}>
                 {label("submit", "Gửi duyệt")}
               </button>
-              <button type="button" onClick={act("approve", "Đã phê duyệt phiên.")} disabled={!can("approve") || approveBlockedByDocs}
-                title={approveBlockedByDocs ? "Xác nhận đã xem hồ sơ còn thiếu trước khi phê duyệt" : undefined}>
+              <button type="button" onClick={approve}
+                disabled={!can("approve") || APPROVAL_CHECKS.some(({ id }) => !confirmations[id])}>
                 {label("approve", "Phê duyệt")}
-              </button>
-              <button
-                type="button"
-                onClick={act("publish", "Đã gửi bản tư vấn cho khách hàng.")}
-                disabled={!can("publish")}
-              >
-                {label("publish", "Gửi khách hàng")}
               </button>
               <button type="button" className="btn-secondary" onClick={() => void loadAdvisory()} disabled={!can("advisory")}>
                 {label("advisory", "Xem bản tư vấn khách hàng")}
               </button>
               {sentEarlier && (
                 <button type="button" className="btn-secondary" onClick={() => void loadAdvisory("published")} disabled={!!busy}>
-                  {label("advisory-published", `Xem bản đã gửi KH (rev ${session.published_revision})`)}
+                  {label("advisory-published", `Xem bản đã chốt (${session.published_revision})`)}
                 </button>
+              )}
+              {status === "approved" && !previewed && (
+                <p className="muted small">Mở bản tư vấn để kiểm tra trước khi chốt.</p>
               )}
             </div>
             {status === "in_review" && (
@@ -361,8 +401,8 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
             <div className="card">
               <h3>Điều chỉnh phương án</h3>
               <p className="muted small">Lưu sẽ tạo revision mới và đưa phiên về bản nháp.</p>
-              {status === "published" && <Notice tone="warn" title="Phiên đã gửi khách hàng">
-                Lưu chỉnh sửa sẽ mở revision nháp mới cần duyệt lại. Bản đã gửi (rev {session.published_revision}) vẫn xem được.
+              {status === "published" && <Notice tone="warn" title="Bản tư vấn đã chốt">
+                Khi lưu chỉnh sửa, bản mới sẽ cần duyệt lại. Bạn vẫn có thể xem bản đã chốt.
               </Notice>}
               <label className="field">
                 <span>Số tiền RM đề xuất (VND)</span>
@@ -446,18 +486,23 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
           </div>
 
           {advisory && (
-            <div className="card advisory">
+            <div className="card advisory" ref={previewPanel}>
               <div className="card-head">
                 <div>
-                  <span className="eyebrow">Bản tư vấn gửi khách hàng</span>
+                  <span className="eyebrow">Bản tư vấn cho khách hàng</span>
                   <h3>
                     {advisory.sme_id} · Rev {advisory.exported_revision_no}
                   </h3>
                   <span className="muted small">
                     Duyệt bởi {advisory.approved_by} lúc {fmtDate(advisory.approved_at)}
-                    {advisory.published_at && ` · Gửi lúc ${fmtDate(advisory.published_at)}`}
+                    {advisory.published_at && ` · Chốt lúc ${fmtDate(advisory.published_at)}`}
                   </span>
                 </div>
+                {status === "approved" && previewed && (
+                  <button type="button" onClick={publish} disabled={!can("publish")}>
+                    {label("publish", "Chốt bản tư vấn")}
+                  </button>
+                )}
                 <LabelBadge def={labelOf(REVIEW_STATUS, advisory.status)} code={advisory.status} />
               </div>
               <div className="metrics">

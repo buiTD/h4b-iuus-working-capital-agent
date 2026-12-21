@@ -34,7 +34,9 @@ from app.openapi_docs import install_openapi
 from app.review.models import (
     CustomerAdvisoryOut,
     ReviewActionRequest,
+    ReviewApproveRequest,
     ReviewEditRequest,
+    ReviewPublishRequest,
     ReviewScenarioChangeRequest,
     ReviewSessionCreate,
     ReviewSessionOut,
@@ -1067,7 +1069,7 @@ def create_app(
     )
     def approve_review_session(
         session_id: str,
-        payload: ReviewActionRequest,
+        payload: ReviewApproveRequest,
         request: Request,
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
@@ -1086,13 +1088,18 @@ def create_app(
                 "missing_credit_docs", []
             )
         ]
+        confirmations = (
+            "RM đã kiểm tra số tiền và nguồn trả nợ, rủi ro và hồ sơ, bản tư vấn gửi khách."
+        )
+        note = payload.reason.strip()
         return store.act(
             session_id.strip(),
             "approve",
             payload.actor,
-            payload.reason,
+            f"{confirmations} {note}" if note else confirmations,
             expected_sme_id=sme_id,
             missing_documents=missing_docs,
+            expected_revision=payload.revision_no,
         )
 
     @application.post(
@@ -1102,12 +1109,12 @@ def create_app(
     )
     def publish_review_session(
         session_id: str,
-        payload: ReviewActionRequest,
+        payload: ReviewPublishRequest,
         request: Request,
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
-        """Publish to the SME; only an approved revision with active consent can publish."""
+        """Mark the approved advice ready to share with the SME."""
         store = get_review_store(request)
         session = store.get_session(session_id.strip(), expected_sme_id=sme_id)
         require_consents(active_store, session.sme_id, ("core_banking", "cic", "e_invoice"))
@@ -1117,6 +1124,7 @@ def create_app(
             payload.actor,
             payload.reason,
             expected_sme_id=sme_id,
+            expected_revision=payload.revision_no,
         )
 
     @application.get(

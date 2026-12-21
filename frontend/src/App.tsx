@@ -4,7 +4,7 @@ import {
   ClipboardCheck, Columns3, FileSearch, LockKeyhole, PanelLeftClose,
   ShieldCheck, Sparkles,
 } from "lucide-react";
-import { Analysis, api, CONSENT_REQUIRED_EVENT, DISCLAIMER, setActiveCase, StressResult } from "./api";
+import { Analysis, api, CONSENT_REQUIRED_EVENT, DISCLAIMER, OptimizeResponse, setActiveCase, StressResult } from "./api";
 import { ErrorNotice, Notice, Spinner } from "./components/ui";
 import Copilot from "./components/Copilot";
 import Drawer from "./components/Drawer";
@@ -64,6 +64,7 @@ export default function App() {
   const [pendingProfile, setPendingProfile] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(restoredWorkspace.sessionId);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [nonCreditContext, setNonCreditContext] = useState<OptimizeResponse | null>(null);
   const [copilotResult, setCopilotResult] = useState<StressResult | null>(null);
   const [viewedScenario, setViewedScenario] = useState<StressResult | null>(null);
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
@@ -117,6 +118,7 @@ export default function App() {
       if (!consentedRef.current) return;
       consentVersion.current += 1;
       setConsented(false);
+      setNonCreditContext(null);
       setConsentLost(true);
       setConsentOpen(true);
     };
@@ -173,6 +175,7 @@ export default function App() {
       setGrantError(null);
       setSessionId(null);
       setAnalysis(null);
+      setNonCreditContext(null);
       setCopilotResult(null);
       setViewedScenario(null);
       setManualDraft(null);
@@ -232,6 +235,7 @@ export default function App() {
       setVisited(new Set(["dashboard"]));
       setSessionId(null);
       setAnalysis(null);
+      setNonCreditContext(null);
       setCopilotResult(null);
       setViewedScenario(null);
       setManualDraft(null);
@@ -323,10 +327,12 @@ export default function App() {
             <Forecast smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onDiagnosis={() => goTo("diagnosis")} onComplete={() => complete("forecast")} />
           </div>}
           {consented && visited.has("diagnosis") && <div hidden={tab !== "diagnosis"}>
-            <Diagnosis smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onComplete={() => complete("diagnosis")} />
+            <Diagnosis smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onComplete={() => complete("diagnosis")}
+              onCompare={(result) => { if (result.sme_id === smeRef.current && consented) { setNonCreditContext(result); goTo("options"); } }} />
           </div>}
           {consented && visited.has("options") && <div hidden={tab !== "options"}>
-            <Options smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onResult={(data) => { if (smeRef.current === smeId) { setAnalysis(data); complete("options"); } }} />
+            <Options smeId={smeId} consented={consented} onGoConsent={() => setConsentOpen(true)} onResult={(data) => { if (smeRef.current === smeId) { setAnalysis(data); complete("options"); } }}
+              nonCreditContext={nonCreditContext?.sme_id === smeId ? nonCreditContext : null} onClearNonCredit={() => setNonCreditContext(null)} />
           </div>}
           {consented && visited.has("stress") && <div hidden={tab !== "stress"}>
             <StressTest smeId={smeId} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}

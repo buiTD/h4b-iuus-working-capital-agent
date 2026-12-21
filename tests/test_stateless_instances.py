@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from tests.test_cashflow import _seed_full_26_weeks
+from tests.test_review import approval_payload
 
 from app.main import create_app
 from app.review.store import ReviewStore
@@ -133,7 +134,7 @@ def test_review_session_continues_on_another_instance(
     # Back to A with B's newer token: A catches up instead of replaying old state.
     approved = a.post(
         f"/api/v1/review/sessions/{session_id}/approve",
-        json={"actor": "rm_lead"},
+        json=approval_payload("rm_lead"),
         headers={**consent, "X-H4B-Review-State": submitted["state_token"]},
     ).json()
     assert approved["status"] == "approved"

@@ -403,12 +403,17 @@ class ReviewStore:
         note: str = "",
         *,
         expected_sme_id: str | None = None,
+        expected_revision: int | None = None,
         analysis_payload: dict[str, Any] | None = None,
         scenario: dict[str, Any] | None = None,
         missing_documents: list[str] | None = None,
     ) -> ReviewSessionOut:
         """Apply a state-machine action with mandatory audit logging."""
         session = self.get_session(session_id, expected_sme_id=expected_sme_id)
+        if expected_revision is not None and session.current_revision != expected_revision:
+            raise ReviewWorkflowError(
+                "Phiên đã đổi bản. Vui lòng tải lại và kiểm tra bản hiện tại."
+            )
         allowed = _ALLOWED_TRANSITIONS.get(action, {})
         if session.status not in allowed:
             raise ReviewWorkflowError(
@@ -500,17 +505,22 @@ class ReviewStore:
                     ),
                 )
 
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE review_sessions SET status = ?, current_revision = ?, "
-                "approved_revision = ?, published_revision = ? WHERE session_id = ?",
+                "approved_revision = ?, published_revision = ? "
+                "WHERE session_id = ? AND status = ? AND current_revision = ?",
                 (
                     new_status,
                     revision_no,
                     approved_revision,
                     published_revision,
                     session_id,
+                    session.status,
+                    session.current_revision,
                 ),
             )
+            if updated.rowcount != 1:
+                raise ReviewWorkflowError("Phiên đã thay đổi. Vui lòng tải lại và thử lại.")
             self._log(conn, session_id, revision_no, clean_actor, action, audit_reason)
             conn.commit()
         finally:

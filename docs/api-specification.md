@@ -42,7 +42,7 @@
 
 - Consent gắn với cặp `(sme_id, scope)`. Scope: `cic`, `core_banking`, `e_invoice`.
 - Mọi endpoint đọc dữ liệu hồ sơ kiểm tra consent **trước** khi truy vấn. Thiếu/đã thu hồi → `403 CONSENT_REQUIRED` (kèm `required_scope`).
-- Consent của SME này không mở quyền cho SME khác. Thu hồi có hiệu lực ngay.
+- Consent giới hạn theo hồ sơ và từng phạm vi. Sau thu hồi thành công, UI khóa hồ sơ và xóa quyền đã lưu trong tab; trong chế độ serverless, dấu thu hồi được lưu trên instance xử lý và chưa đồng bộ toàn bộ deployment.
 
 | Nhóm endpoint | Scope bắt buộc |
 |---|---|
@@ -214,7 +214,7 @@ Danh sách theo thời gian cấp: `consent_id, sme_id, scopes, granted_by, chan
 
 ### 5.5 `POST /api/v1/consent/{sme_id}/revoke`
 
-Thu hồi mọi consent đang hiệu lực của hồ sơ (gồm consent trong token gửi kèm). Response `{"revoked_count": 1}`. Sau đó mọi bước duyệt/xuất bản trả `403 CONSENT_REQUIRED`.
+Thu hồi mọi consent đang hiệu lực của hồ sơ trong store của instance (gồm consent trong token gửi kèm). Response `{"revoked_count": 1}`. Giao diện xóa quyền trong tab và khóa các bước cần quyền cho đến khi có consent mới.
 
 ### 5.6 `POST /api/v1/consent/{sme_id}/{consent_id}/revoke`
 
@@ -484,7 +484,7 @@ edit / scenario (từ draft, returned, approved, published) ──▶ revision m
 ```
 
 - `customer-advisory` chỉ mở khi trạng thái `approved`/`published` **và** `approved_revision == current_revision`; ngược lại `409`.
-- `customer-advisory?revision=published` trả bản đã gửi khách gần nhất (`published_revision`), xem được cả khi RM đã mở revision nháp mới sau khi gửi; chưa gửi lần nào thì `409 NOT_PUBLISHED`.
+- `customer-advisory?revision=published` trả bản đã chốt gần nhất (`published_revision`), xem được cả khi RM đã tạo bản nháp mới. Nếu chưa chốt bản nào, API trả `409 NOT_PUBLISHED`.
 - `rm_note` trong bản tư vấn lấy từ ghi chú của lần **edit** gần nhất (≤ revision xuất). Lý do đổi kịch bản là ghi chú nội bộ, chỉ nằm trong audit, không gửi khách.
 - `scenario` giữ nguyên số tiền/sản phẩm RM đã chỉnh (`overrides`). Đổi sang đúng kịch bản đang có, hoặc `edit` không đổi gì, trả `409 NO_CHANGE`.
 - `approve` vẫn cho phép khi hồ sơ còn thiếu, nhưng ghi danh sách thiếu vào `reason` của audit. Đặt `H4B_REVIEW_FOUR_EYES=1` để bắt buộc người duyệt khác người gửi duyệt (`409 FOUR_EYES`).
@@ -497,7 +497,9 @@ edit / scenario (từ draft, returned, approved, published) ──▶ revision m
 | Endpoint | Body |
 |---|---|
 | `POST /review/sessions` | `{sme_id*, created_by* (1–100), invoice_id?, delay_days? (1–28)}` — `invoice_id` và `delay_days` phải đi cùng nhau |
-| `submit`, `approve`, `publish`, `return` | `{actor* (1–100), reason}` — `return` bắt buộc `reason` |
+| `submit`, `return` | `{actor* (1–100), reason}` — `return` bắt buộc `reason` |
+| `publish` | `{actor* (1–100), reason, revision_no?}`. UI gửi phiên bản đã xem trước; nếu phiên bản khác với bản hiện tại, API trả `409`. Trạng thái `published` đánh dấu bản tư vấn sẵn sàng chia sẻ. |
+| `approve` | `{actor*, revision_no*, confirmations*}`. Ba xác nhận `funding_and_repayment`, `risks_and_documents`, `customer_summary` đều phải là `true`. Sai phiên bản trả `409`, thiếu xác nhận trả `422`. |
 | `edit` | `{actor*, note, amount_vnd? (≥0), ma_san_pham?}` |
 | `scenario` | `{actor*, invoice_id?, delay_days? (1–28), reason}` — bỏ trống cả hai để về kịch bản cơ sở |
 

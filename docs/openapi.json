@@ -2778,7 +2778,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReviewActionRequest"
+                "$ref": "#/components/schemas/ReviewApproveRequest"
               }
             }
           }
@@ -2853,7 +2853,7 @@
           "review"
         ],
         "summary": "Publish Review Session",
-        "description": "Publish to the SME; only an approved revision with active consent can publish.",
+        "description": "Mark the approved advice ready to share with the SME.",
         "operationId": "publish_review_session_api_v1_review_sessions__session_id__publish_post",
         "parameters": [
           {
@@ -2905,7 +2905,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReviewActionRequest"
+                "$ref": "#/components/schemas/ReviewPublishRequest"
               }
             }
           }
@@ -6138,7 +6138,64 @@
           "actor"
         ],
         "title": "ReviewActionRequest",
-        "description": "Generic review action (submit / return / approve / publish)."
+        "description": "Generic review action (submit / return)."
+      },
+      "ReviewApproveRequest": {
+        "properties": {
+          "actor": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Actor"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "revision_no": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision No"
+          },
+          "confirmations": {
+            "$ref": "#/components/schemas/ReviewConfirmations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "actor",
+          "revision_no",
+          "confirmations"
+        ],
+        "title": "ReviewApproveRequest"
+      },
+      "ReviewConfirmations": {
+        "properties": {
+          "funding_and_repayment": {
+            "type": "boolean",
+            "const": true,
+            "title": "Funding And Repayment"
+          },
+          "risks_and_documents": {
+            "type": "boolean",
+            "const": true,
+            "title": "Risks And Documents"
+          },
+          "customer_summary": {
+            "type": "boolean",
+            "const": true,
+            "title": "Customer Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "funding_and_repayment",
+          "risks_and_documents",
+          "customer_summary"
+        ],
+        "title": "ReviewConfirmations",
+        "description": "The RM attests to each required check on the displayed advisory revision."
       },
       "ReviewEditRequest": {
         "properties": {
@@ -6183,6 +6240,38 @@
         ],
         "title": "ReviewEditRequest",
         "description": "RM edits the recommended amount/product; creates a new revision."
+      },
+      "ReviewPublishRequest": {
+        "properties": {
+          "actor": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Actor"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "revision_no": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision No"
+          }
+        },
+        "type": "object",
+        "required": [
+          "actor"
+        ],
+        "title": "ReviewPublishRequest"
       },
       "ReviewScenarioChangeRequest": {
         "properties": {

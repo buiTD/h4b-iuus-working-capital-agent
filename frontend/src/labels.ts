@@ -24,7 +24,7 @@ export const REVIEW_STATUS: Record<string, LabelDef> = {
   in_review: { label: "Đang chờ duyệt", tone: "warn" },
   returned: { label: "Bị trả lại", tone: "danger" },
   approved: { label: "Đã duyệt", tone: "ok" },
-  published: { label: "Đã gửi khách hàng", tone: "info" },
+  published: { label: "Đã chốt", tone: "info" },
 };
 
 export const AUDIT_ACTION: Record<string, string> = {
@@ -35,7 +35,7 @@ export const AUDIT_ACTION: Record<string, string> = {
   scenario_change: "Đổi kịch bản",
   return: "Trả lại",
   approve: "Phê duyệt",
-  publish: "Gửi khách hàng",
+  publish: "Chốt bản tư vấn",
 };
 
 export const ADJUSTMENT: Record<string, LabelDef> = {

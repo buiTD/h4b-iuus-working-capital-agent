@@ -62,17 +62,24 @@ test("SME0009: stress qua trợ lý → RM duyệt → xuất bản tư vấn, s
 
   await page.getByRole("button", { name: "Gửi duyệt" }).click();
   await expect(paper.locator('.badge[title="in_review"]')).toBeVisible();
-  // SME0009 còn thiếu hồ sơ: phải xác nhận đã xem trước khi phê duyệt.
-  await expect(page.getByRole("button", { name: "Phê duyệt" })).toBeDisabled();
-  await page.getByRole("checkbox", { name: /Tôi đã xem hồ sơ còn thiếu/ }).check();
-  await page.getByRole("button", { name: "Phê duyệt" }).click();
+  const approve = page.getByRole("button", { name: "Phê duyệt" });
+  const confirms = page.getByRole("group", { name: "Xác nhận trước khi phê duyệt" }).getByRole("checkbox");
+  await expect(approve).toBeDisabled();
+  await expect(confirms).toHaveCount(3);
+  await confirms.nth(0).check();
+  await confirms.nth(1).check();
+  await expect(approve).toBeDisabled();
+  await confirms.nth(2).check();
+  await approve.click();
   await expect(paper.locator('.badge[title="approved"]')).toBeVisible();
-  await page.getByRole("button", { name: "Gửi khách hàng" }).click();
-  await expect(paper.locator('.badge[title="published"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Chốt bản tư vấn" })).toHaveCount(0);
   await page.getByRole("button", { name: "Xem bản tư vấn khách hàng" }).click();
-  await expect(page.getByText("Bản tư vấn gửi khách hàng")).toBeVisible();
-  // Lý do đổi kịch bản là nội bộ: không được hiện thành ghi chú gửi khách.
-  await expect(page.getByText("Ghi chú của RM:")).toHaveCount(0);
+  const advisory = page.locator(".card.advisory");
+  await advisory.getByRole("button", { name: "Chốt bản tư vấn" }).click();
+  await expect(paper.locator('.badge[title="published"]')).toBeVisible();
+  await expect(advisory.getByText("Bản tư vấn cho khách hàng")).toBeVisible();
+  await expect(advisory.locator('.badge[title="published"]')).toBeVisible();
+  await expect(advisory.getByText("Ghi chú của RM:")).toHaveCount(0);
   await expect(page.locator(".pipeline li.done")).toHaveCount(4);
 
   // Sửa sau khi đã gửi → revision mới, quay về bản nháp, khóa bản tư vấn hiện tại.
@@ -83,8 +90,11 @@ test("SME0009: stress qua trợ lý → RM duyệt → xuất bản tư vấn, s
   await expect(paper.locator('.badge[title="draft"]')).toBeVisible();
   await expect(page.getByRole("button", { name: "Xem bản tư vấn khách hàng" })).toBeDisabled();
   await expect(paper.getByText(/thấp hơn nhu cầu/)).toBeVisible();
-  // Bản đã gửi (rev 1) vẫn xem lại được.
-  await page.getByRole("button", { name: "Xem bản đã gửi KH (rev 1)" }).click();
+  await page.getByRole("button", { name: "Xem bản đã chốt (1)" }).click();
   await expect(page.getByRole("heading", { name: /SME0009 · Rev 1/ })).toBeVisible();
+  await page.getByRole("button", { name: "Gửi duyệt" }).click();
+  await expect(confirms).toHaveCount(3);
+  await expect(confirms.nth(0)).not.toBeChecked();
+  await expect(approve).toBeDisabled();
   await expectNoConsentError(page);
 });
