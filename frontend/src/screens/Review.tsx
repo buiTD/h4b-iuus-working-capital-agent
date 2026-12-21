@@ -42,7 +42,10 @@ const CAN: Record<string, Status[]> = {
 };
 
 function Pipeline({ status }: { status: Status }) {
-  const current = status === "returned" ? 0 : PIPELINE.findIndex((p) => p.status === status);
+  // "published" is the final step: mark every step, including "Đã gửi KH", as done.
+  const current = status === "returned" ? 0
+    : status === "published" ? PIPELINE.length
+    : PIPELINE.findIndex((p) => p.status === status);
   return (
     <ol className="pipeline">
       {PIPELINE.map((p, i) => (
@@ -66,6 +69,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
   const [scenarioDelay, setScenarioDelay] = useState("14");
   const [scenarioReason, setScenarioReason] = useState("");
   const [scenarioDirty, setScenarioDirty] = useState(false);
+  const [docsAcknowledged, setDocsAcknowledged] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState("");
   const [toast, setToast] = useState("");
@@ -80,6 +84,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
     setEditNote("");
     setScenarioInvoice("");
     setScenarioReason("");
+    setDocsAcknowledged(false);
     setToast("");
   }, [smeId]);
 
@@ -122,6 +127,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
         setEditNote("");
       }
       if (key === "scenario") { setScenarioReason(""); setScenarioDirty(false); }
+      if (key !== "approve") setDocsAcknowledged(false);
     } catch (e) {
       setError(e);
     } finally {
@@ -151,12 +157,12 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
     ),
   );
 
-  const loadAdvisory = async () => {
+  const loadAdvisory = async (revision: "current" | "published" = "current") => {
     if (!sid) return;
     setError(null);
-    setBusy("advisory");
+    setBusy(revision === "published" ? "advisory-published" : "advisory");
     try {
-      setAdvisory(await api.getCustomerAdvisory(sid, smeId));
+      setAdvisory(await api.getCustomerAdvisory(sid, smeId, revision));
     } catch (e) {
       setAdvisory(null);
       setError(e);
@@ -185,6 +191,13 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
     return () => window.removeEventListener("beforeunload", warn);
   }, [unsaved, onDirtyChange]);
   const overrideAmount = session?.current_payload.overrides?.amount_vnd;
+  const need26 = forecast?.funding_need_26w_vnd ?? 0;
+  const typedAmount = amountValue ? Number(amountValue) : null;
+  const shortBy = (amount: number | null | undefined) => (amount !== null && amount !== undefined && need26 > amount ? need26 - amount : 0);
+  // An approval with missing documents is allowed but must be a conscious RM decision.
+  const approveBlockedByDocs = docs.length > 0 && !docsAcknowledged;
+  const sentEarlier = session?.published_revision !== null && session?.published_revision !== undefined
+    && session.published_revision !== session.current_revision;
 
   return (
     <section className="screen">
@@ -261,8 +274,8 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
               <Metric
                 label="Số tiền"
                 value={<Money value={overrideAmount ?? top?.amount_vnd} />}
-                hint={overrideAmount ? <>RM chỉnh từ <Money value={top?.amount_vnd} /></> : undefined}
-                tone={overrideAmount ? "info" : "neutral"}
+                hint={overrideAmount ? <>RM chỉnh từ <Money value={top?.amount_vnd} />{shortBy(overrideAmount) > 0 && <> · thấp hơn nhu cầu <Money value={shortBy(overrideAmount)} /></>}</> : undefined}
+                tone={overrideAmount ? (shortBy(overrideAmount) > 0 ? "warn" : "info") : "neutral"}
               />
               <Metric
                 label="Kịch bản stress"
@@ -287,13 +300,19 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
           </div>
           <aside className="card review-controls">
             <h3>Kiểm duyệt hồ sơ</h3>
-            {docs.length > 0 && <div><h4>Hồ sơ còn thiếu</h4><ul className="bullet-list">{docs.map((doc, index) => <li key={index}>{doc}</li>)}</ul></div>}
+            {docs.length > 0 && <div><h4>Hồ sơ còn thiếu</h4><ul className="bullet-list">{docs.map((doc, index) => <li key={index}>{doc}</li>)}</ul>
+              {status === "in_review" && <label className="sim-toggle">
+                <input type="checkbox" checked={docsAcknowledged} onChange={(e) => setDocsAcknowledged(e.target.checked)} />
+                <span><strong>Tôi đã xem hồ sơ còn thiếu</strong><small>Vẫn phê duyệt bản tư vấn; danh sách thiếu được ghi vào lịch sử thao tác và gửi kèm cho khách hàng.</small></span>
+              </label>}
+            </div>}
             {!can("advisory") && <p className="muted small">Bản tư vấn cho khách mở sau khi phiên hiện tại được duyệt.</p>}
             <div className="action-bar">
               <button type="button" onClick={act("submit", "Đã gửi phiên đi duyệt.")} disabled={!can("submit")}>
                 {label("submit", "Gửi duyệt")}
               </button>
-              <button type="button" onClick={act("approve", "Đã phê duyệt phiên.")} disabled={!can("approve")}>
+              <button type="button" onClick={act("approve", "Đã phê duyệt phiên.")} disabled={!can("approve") || approveBlockedByDocs}
+                title={approveBlockedByDocs ? "Xác nhận đã xem hồ sơ còn thiếu trước khi phê duyệt" : undefined}>
                 {label("approve", "Phê duyệt")}
               </button>
               <button
@@ -306,6 +325,11 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
               <button type="button" className="btn-secondary" onClick={() => void loadAdvisory()} disabled={!can("advisory")}>
                 {label("advisory", "Xem bản tư vấn khách hàng")}
               </button>
+              {sentEarlier && (
+                <button type="button" className="btn-secondary" onClick={() => void loadAdvisory("published")} disabled={!!busy}>
+                  {label("advisory-published", `Xem bản đã gửi KH (rev ${session.published_revision})`)}
+                </button>
+              )}
             </div>
             {status === "in_review" && (
               <div className="inline-form">
@@ -337,6 +361,9 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
             <div className="card">
               <h3>Điều chỉnh phương án</h3>
               <p className="muted small">Lưu sẽ tạo revision mới và đưa phiên về bản nháp.</p>
+              {status === "published" && <Notice tone="warn" title="Phiên đã gửi khách hàng">
+                Lưu chỉnh sửa sẽ mở revision nháp mới cần duyệt lại. Bản đã gửi (rev {session.published_revision}) vẫn xem được.
+              </Notice>}
               <label className="field">
                 <span>Số tiền RM đề xuất (VND)</span>
                 <input
@@ -350,14 +377,19 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
                     = <Money value={Number(amountValue)} />
                   </span>
                 )}
+                {shortBy(typedAmount) > 0 && (
+                  <span className="field-error">
+                    Thấp hơn nhu cầu vốn 26 tuần <Money value={shortBy(typedAmount)} />. Bản tư vấn sẽ ghi là tài trợ một phần.
+                  </span>
+                )}
               </label>
               <label className="field">
-                <span>Ghi chú</span>
+                <span>Ghi chú cho khách hàng</span>
                 <textarea
                   rows={2}
                   value={editNote}
                   onChange={(e) => setEditNote(e.target.value)}
-                  placeholder="Lý do điều chỉnh, lưu ý cho khách hàng"
+                  placeholder="Ghi chú gửi kèm bản tư vấn cho khách hàng"
                 />
               </label>
               <div className="actions">
@@ -370,6 +402,11 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
             <div className="card">
               <h3>Đổi kịch bản stress</h3>
               <p className="muted small">Để trống mã hóa đơn để quay về kịch bản cơ sở. Phiên sẽ cần duyệt lại.</p>
+              {overrideAmount !== undefined && overrideAmount !== null && (
+                <p className="muted small">
+                  Số tiền RM đã chỉnh (<Money value={overrideAmount} />) được giữ nguyên khi đổi kịch bản; kiểm tra lại với nhu cầu mới.
+                </p>
+              )}
               <div className="form-grid tight">
                 <label className="field">
                   <span>Mã hóa đơn</span>
@@ -393,7 +430,7 @@ export default function Review({ smeId, sessionId, onSession, onGoConsent, scena
               </div>
               {!delayValid && <p className="field-error">Số ngày chậm phải từ 1 đến 28.</p>}
               <label className="field">
-                <span>Lý do đổi kịch bản</span>
+                <span>Lý do đổi kịch bản (nội bộ, không gửi khách)</span>
                 <input
                   value={scenarioReason}
                   onChange={(e) => setScenarioReason(e.target.value)}

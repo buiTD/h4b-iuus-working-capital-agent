@@ -26,12 +26,19 @@ const TABS = [
   { id: "review", label: "RM duyệt", icon: ClipboardCheck },
 ] as const;
 
+type SavedScenario = StressResult["scenario"];
+
 function readWorkspace() {
   const saved = window.history.state?.h4bWorkspace;
   const validTab = TABS.find(({ id }) => id === saved?.tab)?.id;
+  const scenario = saved?.reviewScenario;
   return {
     smeId: typeof saved?.smeId === "string" && /^SME[0-9A-Z_]+$/.test(saved.smeId) ? saved.smeId : "SME0009",
     tab: validTab ?? "dashboard" as WorkspaceTab,
+    // Survive a page reload: the stress scenario sent to review and the open review session.
+    reviewScenario: scenario && typeof scenario.invoice_id === "string" && Number.isInteger(scenario.delay_days)
+      ? scenario as SavedScenario : null,
+    sessionId: typeof saved?.sessionId === "string" && /^RS-[0-9a-f]+$/.test(saved.sessionId) ? saved.sessionId as string : null,
   };
 }
 
@@ -42,6 +49,7 @@ export default function App() {
   const [completed, setCompleted] = useState<Set<WorkspaceTab>>(new Set());
   const [smeId, setSmeId] = useState<string>(restoredWorkspace.smeId);
   const [consented, setConsented] = useState(false);
+  const [consentChecking, setConsentChecking] = useState(true);
   const [granting, setGranting] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const [revoking, setRevoking] = useState(false);
@@ -54,12 +62,12 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 900px)").matches);
   const [reviewDirty, setReviewDirty] = useState(false);
   const [pendingProfile, setPendingProfile] = useState<string | null>(null);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(restoredWorkspace.sessionId);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [copilotResult, setCopilotResult] = useState<StressResult | null>(null);
   const [viewedScenario, setViewedScenario] = useState<StressResult | null>(null);
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
-  const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(null);
+  const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(restoredWorkspace.reviewScenario);
   const smeRef = useRef(smeId);
   const consentedRef = useRef(consented);
   consentedRef.current = consented;
@@ -72,13 +80,14 @@ export default function App() {
   const showCopilot = tab === "stress" && copilotOpen;
 
   useEffect(() => {
-    window.history.replaceState({ ...window.history.state, h4bWorkspace: { smeId, tab } }, "");
-  }, [smeId, tab]);
+    window.history.replaceState({ ...window.history.state, h4bWorkspace: { smeId, tab, reviewScenario, sessionId } }, "");
+  }, [smeId, tab, reviewScenario, sessionId]);
 
   useEffect(() => {
     setActiveCase(smeId);
     let active = true;
     const version = consentVersion.current;
+    setConsentChecking(true);
     void api.consentStatus(smeId).then((status) => {
       if (!active || smeRef.current !== smeId || consentVersion.current !== version) return;
       const scopes = new Set(status.granted_scopes);
@@ -91,6 +100,8 @@ export default function App() {
       }
     }).catch((error: unknown) => {
       if (active && smeRef.current === smeId && consentVersion.current === version) setGrantError(error);
+    }).finally(() => {
+      if (active && smeRef.current === smeId) setConsentChecking(false);
     });
     return () => { active = false; };
   }, [smeId]);
@@ -291,7 +302,7 @@ export default function App() {
           {profile && <span className="top-meta top-profile-name">{profile.name}</span>}
           <span className="top-context-id">{smeId}</span>
           <span className="top-meta"><span className="scope-token">{scope ?? "Chưa xác minh"}</span></span>
-          <span className={consented ? "top-consent recorded" : "top-consent"}><span />{consented ? "Đã cấp quyền" : "Chưa cấp quyền"}</span>
+          <span className={consented ? "top-consent recorded" : "top-consent"}><span />{consented ? "Đã cấp quyền" : consentChecking ? "Đang kiểm tra quyền…" : "Chưa cấp quyền"}</span>
           {sessionId && <span className="top-meta revision-chip" title={sessionId}>Có phiên review</span>}
           {tab === "stress" && <button type="button" className="copilot-toggle" aria-expanded={showCopilot} aria-controls="workspace-copilot" onClick={() => setCopilotOpen(!copilotOpen)}>
             <Sparkles size={16} /><span>Trợ lý Stress-test</span>

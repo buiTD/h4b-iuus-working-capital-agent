@@ -62,19 +62,29 @@ test("SME0009: stress qua trợ lý → RM duyệt → xuất bản tư vấn, s
 
   await page.getByRole("button", { name: "Gửi duyệt" }).click();
   await expect(paper.locator('.badge[title="in_review"]')).toBeVisible();
+  // SME0009 còn thiếu hồ sơ: phải xác nhận đã xem trước khi phê duyệt.
+  await expect(page.getByRole("button", { name: "Phê duyệt" })).toBeDisabled();
+  await page.getByRole("checkbox", { name: /Tôi đã xem hồ sơ còn thiếu/ }).check();
   await page.getByRole("button", { name: "Phê duyệt" }).click();
   await expect(paper.locator('.badge[title="approved"]')).toBeVisible();
   await page.getByRole("button", { name: "Gửi khách hàng" }).click();
   await expect(paper.locator('.badge[title="published"]')).toBeVisible();
   await page.getByRole("button", { name: "Xem bản tư vấn khách hàng" }).click();
   await expect(page.getByText("Bản tư vấn gửi khách hàng")).toBeVisible();
+  // Lý do đổi kịch bản là nội bộ: không được hiện thành ghi chú gửi khách.
+  await expect(page.getByText("Ghi chú của RM:")).toHaveCount(0);
+  await expect(page.locator(".pipeline li.done")).toHaveCount(4);
 
-  // Sửa sau khi đã gửi → revision mới, quay về bản nháp, khóa bản tư vấn.
-  await page.getByPlaceholder("Lý do điều chỉnh, lưu ý cho khách hàng").fill("Khách đề nghị giảm số tiền");
+  // Sửa sau khi đã gửi → revision mới, quay về bản nháp, khóa bản tư vấn hiện tại.
+  await page.getByPlaceholder("Ghi chú gửi kèm bản tư vấn cho khách hàng").fill("Khách đề nghị giảm số tiền");
   await page.getByPlaceholder(/Hiện tại/).fill("5000000000");
   await page.getByRole("button", { name: "Lưu chỉnh sửa" }).click();
   await expect(paper.getByText("Revision 2")).toBeVisible();
   await expect(paper.locator('.badge[title="draft"]')).toBeVisible();
   await expect(page.getByRole("button", { name: "Xem bản tư vấn khách hàng" })).toBeDisabled();
+  await expect(paper.getByText(/thấp hơn nhu cầu/)).toBeVisible();
+  // Bản đã gửi (rev 1) vẫn xem lại được.
+  await page.getByRole("button", { name: "Xem bản đã gửi KH (rev 1)" }).click();
+  await expect(page.getByRole("heading", { name: /SME0009 · Rev 1/ })).toBeVisible();
   await expectNoConsentError(page);
 });

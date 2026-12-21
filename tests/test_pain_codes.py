@@ -2,29 +2,14 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
+from _real_data import SKIP_DB_REASON, locate_real_db
 
 from app.diagnosis.pain_codes import PAIN_CATALOGUE, assign_pain_codes
 from app.diagnosis.root_cause import DiagnosisEngine
 
-DATA_ROOT = Path(__file__).resolve().parents[2] / "ai-working-capital-financing"
-DEFAULT_REAL_DB = DATA_ROOT / "data" / "working_capital.sqlite"
-
-
-def _locate_real_db() -> Path | None:
-    env_db = os.environ.get("H4B_REAL_DATA_DB", "").strip()
-    db_path = Path(env_db).expanduser().resolve() if env_db else DEFAULT_REAL_DB
-    return db_path if db_path.exists() else None
-
-
-REAL_DB_PATH = _locate_real_db()
-pytestmark = pytest.mark.skipif(
-    REAL_DB_PATH is None,
-    reason="Real working_capital.sqlite dataset is not present locally (e.g., in GitHub CI).",
-)
+REAL_DB_PATH = locate_real_db()
+pytestmark = pytest.mark.skipif(REAL_DB_PATH is None, reason=SKIP_DB_REASON)
 
 
 def _codes(sme_id: str) -> dict[str, bool]:

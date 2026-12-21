@@ -420,6 +420,7 @@ button.evidence-tile:hover { background: #eaf6f0; border-color: #b8dbcd; }
 .sim-toggle span small { display: block; color: var(--muted); font-size: 11px; }
 .sim-inputs { margin-top: 8px; display: grid; grid-template-columns: minmax(0,1fr) minmax(68px, .7fr); align-items: center; gap: 8px; }
 .sim-inputs input { width: 100%; min-width: 0; }
+.sim-inputs input[type="range"].range-empty { opacity: .45; }
 .sim-results { padding: 12px; border-radius: 11px; background: #edf8f3; }
 .sim-results h4 { margin-top: 0; }
 .sim-bar { display: grid; gap: 3px; margin: 10px 0; }

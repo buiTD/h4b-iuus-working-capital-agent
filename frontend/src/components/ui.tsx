@@ -140,8 +140,17 @@ export function describeError(error: unknown): { title: string; detail: string; 
           detail: "Hãy tạo phiên mới cho hồ sơ hiện tại.",
           consent: false,
         };
-      case "REVIEW_WORKFLOW_ERROR":
-        return { title: "Thao tác chưa hợp lệ ở trạng thái hiện tại", detail: raw, consent: false };
+      case "REVIEW_WORKFLOW_ERROR": {
+        const titles: Record<string, string> = {
+          BANNED_PHRASE: "Nội dung chứa ngôn từ ngụ ý phê duyệt khoản vay",
+          REASON_REQUIRED: "Cần nhập lý do",
+          NO_CHANGE: "Không có thay đổi để lưu",
+          FOUR_EYES: "Cần một RM khác phê duyệt",
+          NOT_FOUND: "Không tìm thấy phiên review",
+          NOT_PUBLISHED: "Chưa có bản tư vấn đã gửi khách",
+        };
+        return { title: titles[error.reasonCode] ?? "Thao tác chưa hợp lệ ở trạng thái hiện tại", detail: raw, consent: false };
+      }
       case "DATASET_CONFIG_ERROR":
         return {
           title: "Máy chủ chưa cấu hình dữ liệu",

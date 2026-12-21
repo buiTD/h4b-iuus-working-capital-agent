@@ -109,7 +109,7 @@ Lỗi validate tham số dùng định dạng FastAPI: `{"detail": [{"type", "lo
 | 404 | `SME_NOT_FOUND` | `sme_id` không có trong dataset | `sme_id` | Báo mã không tồn tại |
 | 404 | `PRODUCT_NOT_FOUND` | `ma_san_pham` không có trong catalogue | `ma_san_pham` | Chọn sản phẩm khác |
 | 404 | `CONSENT_NOT_FOUND` | Thu hồi `consent_id` không thuộc hồ sơ | — | Tải lại danh sách consent |
-| 409 | `REVIEW_WORKFLOW_ERROR` | Sai trạng thái, không tìm thấy phiên, xuất bản revision chưa duyệt, ghi chú chứa ngôn từ ngụ ý phê duyệt | — | Tải lại phiên, hiển thị `detail` |
+| 409 | `REVIEW_WORKFLOW_ERROR` | Sai trạng thái, không tìm thấy phiên, xuất bản revision chưa duyệt, ghi chú chứa ngôn từ ngụ ý phê duyệt, thay đổi không làm khác dữ liệu | `reason_code`: `INVALID_STATE`, `BANNED_PHRASE`, `REASON_REQUIRED`, `NO_CHANGE`, `FOUR_EYES`, `NOT_FOUND`, `NOT_PUBLISHED` | Chọn tiêu đề theo `reason_code`, hiển thị `detail` |
 | 422 | — | Sai kiểu/giới hạn (ví dụ `delay_days` ngoài 1–28), hóa đơn ngoài hồ sơ, đòn bẩy trùng nguồn | `detail` | Sửa đầu vào |
 | 503 | `DATASET_CONFIG_ERROR` | `H4B_DATA_DB` thiếu/không đọc được | — | Kiểm tra cấu hình |
 
@@ -484,6 +484,10 @@ edit / scenario (từ draft, returned, approved, published) ──▶ revision m
 ```
 
 - `customer-advisory` chỉ mở khi trạng thái `approved`/`published` **và** `approved_revision == current_revision`; ngược lại `409`.
+- `customer-advisory?revision=published` trả bản đã gửi khách gần nhất (`published_revision`), xem được cả khi RM đã mở revision nháp mới sau khi gửi; chưa gửi lần nào thì `409 NOT_PUBLISHED`.
+- `rm_note` trong bản tư vấn lấy từ ghi chú của lần **edit** gần nhất (≤ revision xuất). Lý do đổi kịch bản là ghi chú nội bộ, chỉ nằm trong audit, không gửi khách.
+- `scenario` giữ nguyên số tiền/sản phẩm RM đã chỉnh (`overrides`). Đổi sang đúng kịch bản đang có, hoặc `edit` không đổi gì, trả `409 NO_CHANGE`.
+- `approve` vẫn cho phép khi hồ sơ còn thiếu, nhưng ghi danh sách thiếu vào `reason` của audit. Đặt `H4B_REVIEW_FOUR_EYES=1` để bắt buộc người duyệt khác người gửi duyệt (`409 FOUR_EYES`).
 - `note`, `reason` được che PII; cụm từ ngụ ý phê duyệt khoản vay bị chặn (`409`).
 - Mọi thao tác kiểm tra đủ 3 scope consent; truyền `?sme_id=` để kiểm tra chủ phiên (`403 CROSS_CUSTOMER_ACCESS_DENIED`).
 - Mọi hành động ghi `review_audit_log` (actor, action, reason, revision, thời điểm).
@@ -584,6 +588,7 @@ Khung mô tả cho mỗi API bên thứ ba (điền sau):
 | `H4B_DATA_DB` | — (Vercel: dataset đóng gói) | Dataset SQLite read-only |
 | `H4B_APP_DB` | `./h4b_app.sqlite` (Vercel: `/tmp/h4b_app.sqlite`) | Consent, review, trace |
 | `H4B_CONSENT_MODE` | `store` (Vercel: `token`) | Mục 2.2 |
+| `H4B_REVIEW_FOUR_EYES` | tắt | `1` bắt buộc RM phê duyệt khác RM gửi duyệt |
 | `H4B_STATE_SECRET` | khóa sandbox | Khóa ký token. **Đặt trên Vercel** (Project → Settings → Environment Variables) |
 | `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS` | trống / `10` | Bật trợ lý AI (mục 10) |
 | `DEEPSEEK_API_KEY`, `LLM_ROUTER_MODEL` | trống / `deepseek-flash` | Dùng khi `LLM_PROVIDER=deepseek`. Key đặt trong secret của backend, không commit |

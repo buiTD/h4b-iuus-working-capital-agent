@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.config import AS_OF_DATE
 from app.db import get_readonly_connection, parse_int
+from app.formatting import fmt_dec, fmt_int, fmt_pct
 from app.rules.appendix_a import (
     AppendixARuleEngine,
     evaluate_product_eligibility,
@@ -213,7 +214,7 @@ def assign_pain_codes(
         bool(overdue or past_expected),
         "critical" if late_total >= funding_need_26w_vnd > 0 else "warning",
         f"{len(overdue)} hóa đơn quá hạn, {len(past_expected)} khoản thu dự kiến đã trễ, "
-        f"tổng {late_total:,} VND.",
+        f"tổng {fmt_int(late_total)} VND.",
         {"invoice_ids": [str(r["invoice_id"]) for r in (overdue + past_expected)][:10]},
     )
 
@@ -244,7 +245,7 @@ def assign_pain_codes(
         "P04",
         marketplace > 0,
         "warning",
-        f"Doanh thu sàn TMĐT đang chờ về {marketplace:,} VND.",
+        f"Doanh thu sàn TMĐT đang chờ về {fmt_int(marketplace)} VND.",
         {"doanh_thu_san_cho_ve_vnd": marketplace},
     )
 
@@ -262,8 +263,8 @@ def assign_pain_codes(
         "P06",
         near_exhausted,
         "warning",
-        f"Hạn mức còn trống {limit_left:,}/{limit_total:,} VND "
-        f"(< {LIMIT_NEARLY_EXHAUSTED_RATIO:.0%}).",
+        f"Hạn mức còn trống {fmt_int(limit_left)}/{fmt_int(limit_total)} VND "
+        f"(< {fmt_pct(LIMIT_NEARLY_EXHAUSTED_RATIO, 0)}).",
     )
 
     no_collateral = str(case_row["loai_tsbd"] or "khong") == "khong" if case_row else True
@@ -294,7 +295,7 @@ def assign_pain_codes(
         "P10",
         int(rut_von[0]) > 0,
         "info",
-        f"{rut_von[0]} bút toán rút vốn chủ ({int(rut_von[1]):,} VND) là khoản bù trừ "
+        f"{rut_von[0]} bút toán rút vốn chủ ({fmt_int(int(rut_von[1]))} VND) là khoản bù trừ "
         "kỹ thuật (balancing), không tính vào chi phí vận hành hay nguyên nhân thiếu tiền.",
     )
 
@@ -315,7 +316,7 @@ def assign_pain_codes(
             True,
             "critical" if urgent else "warning",
             f"Phải trả lương ngày {payroll_date} (còn {days_until} ngày), "
-            f"{parse_int(payroll['so_tien_moi_ky_vnd']):,} VND, trong khi chưa thu được nợ.",
+            f"{fmt_int(parse_int(payroll['so_tien_moi_ky_vnd']))} VND, trong khi chưa thu được nợ.",
             {"payroll_date": payroll_date, "days_until": days_until, "urgent": urgent},
         )
     else:
@@ -325,7 +326,7 @@ def assign_pain_codes(
         "P12",
         int(ap_overdue[0]) > 0,
         "warning",
-        f"{ap_overdue[0]} khoản phải trả NCC quá hạn, tổng {int(ap_overdue[1]):,} VND; "
+        f"{ap_overdue[0]} khoản phải trả NCC quá hạn, tổng {fmt_int(int(ap_overdue[1]))} VND; "
         "rủi ro ngừng giao hàng, không đề xuất dãn thêm các khoản này.",
     )
 
@@ -379,7 +380,7 @@ def assign_pain_codes(
         "P16",
         structural,
         "critical" if gross_delta < Decimal("-0.005") else "warning",
-        f"Biên gộp trừ chi phí vận hành/doanh thu = {float(gross_delta * 100):.2f}%; "
+        f"Biên gộp trừ chi phí vận hành/doanh thu = {fmt_dec(float(gross_delta * 100), 2)}%; "
         f"EBITDA âm {ebitda_negative}/12 tháng.",
         {"ebitda_negative_months": int(ebitda_negative)},
     )

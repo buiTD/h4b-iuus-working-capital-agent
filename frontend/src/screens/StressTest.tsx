@@ -321,32 +321,52 @@ export default function StressTest({ smeId, active, consented, onGoConsent, copi
               <thead>
                 <tr>
                   <th>Kịch bản</th>
+                  <th>Ngày thu mới</th>
                   <th>Khuyến nghị khi chậm thu</th>
                   <th className="num">Số dư thấp nhất</th>
+                  <th className="num">Số tuần âm</th>
+                  <th className="num">Số dư tuần 26</th>
                   <th>Nguồn trả nợ</th>
                 </tr>
               </thead>
               <tbody>
-                {presets.results.map((r) => (
-                  <tr key={r.scenario.delay_days}>
-                    <td>
-                      <strong>Chậm {r.scenario.delay_days} ngày</strong>
-                    </td>
-                    <td>
-                      <LabelBadge def={labelOf(DECISION, r.stressed_decision)} code={r.stressed_decision} />
-                    </td>
-                    <td className="num">
-                      <Money value={r.stressed_analysis.forecast.lowest_balance_vnd} />
-                    </td>
-                    <td>
-                      <Verdict result={r} />
-                    </td>
-                  </tr>
-                ))}
+                {presets.results.map((r) => {
+                  const weeks = r.stressed_analysis.forecast.weeks;
+                  return (
+                    <tr key={r.scenario.delay_days}>
+                      <td>
+                        <strong>Chậm {r.scenario.delay_days} ngày</strong>
+                      </td>
+                      <td>{fmtDate(r.scenario.revised_date)}</td>
+                      <td>
+                        <LabelBadge def={labelOf(DECISION, r.stressed_decision)} code={r.stressed_decision} />
+                      </td>
+                      <td className="num">
+                        <Money value={r.stressed_analysis.forecast.lowest_balance_vnd} />
+                        <div className="muted small">tuần {r.stressed_analysis.forecast.lowest_week}</div>
+                      </td>
+                      <td className="num">{weeks.filter((w) => w.balance_vnd < 0).length}</td>
+                      <td className="num"><Money value={weeks[weeks.length - 1]?.balance_vnd} /></td>
+                      <td>
+                        <Verdict result={r} />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
+        {presets && new Set(presets.results.map((r) => r.stressed_analysis.forecast.funding_need_26w_vnd)).size === 1 && presets.results.length > 1 && (
+          <p className="muted small">
+            Nhu cầu vốn bằng nhau ở mọi mức chậm: đáy số dư đều ở tuần {presets.results[0].stressed_analysis.forecast.lowest_week},
+            nên dời ngày thu thêm không làm đáy sâu hơn. Xem cột số tuần âm và số dư tuần 26 để phân biệt các kịch bản.
+          </p>
+        )}
+        <p className="muted small">
+          Danh sách chỉ gồm các khoản thu lớn nhất khớp được với dòng thu dự báo của tuần đó; hóa đơn có số còn phải thu
+          lớn hơn dòng thu dự báo tuần tương ứng không mô phỏng được do giới hạn của dữ liệu.
+        </p>
       </div>
 
       {error !== null && <ErrorNotice error={error} onGoConsent={onGoConsent} />}

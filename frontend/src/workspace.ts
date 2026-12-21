@@ -3,6 +3,7 @@ export const DEMO_PROFILES = [
   { id: "SME1091", name: "Khoản phải thu lớn", initials: "PT", scope: "VPBank", type: "Doanh nghiệp", context: "Dòng tiền phụ thuộc vào các khoản phải thu.", color: "blue" },
   { id: "SME0007", name: "Chi phí vận hành", initials: "VH", scope: "Market", type: "Doanh nghiệp", context: "Cần đối chiếu biên lợi nhuận và chi phí.", color: "sand" },
   { id: "SME1305", name: "Hồ sơ hộ kinh doanh", initials: "HK", scope: "VPBank", type: "Hộ kinh doanh", context: "Cần rà soát chứng từ và dòng tiền.", color: "lilac" },
+  { id: "SME1339", name: "Trả lương gấp", initials: "TL", scope: "VPBank", type: "Hộ kinh doanh", context: "Kỳ trả lương đến trước khi thu được nợ.", color: "mint" },
 ] as const;
 
 export type WorkspaceTab = "dashboard" | "diagnosis" | "forecast" | "options" | "stress" | "review";

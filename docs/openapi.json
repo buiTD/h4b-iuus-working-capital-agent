@@ -2726,7 +2726,7 @@
           "review"
         ],
         "summary": "Approve Review Session",
-        "description": "RM approves the current revision after verifying active consent.",
+        "description": "RM approves the current revision after verifying active consent.\n\nMissing credit-file documents do not block approval (the advisory lists them for\nthe SME), but they are written into the audit trail so the decision is traceable.",
         "operationId": "approve_review_session_api_v1_review_sessions__session_id__approve_post",
         "parameters": [
           {
@@ -3007,6 +3007,22 @@
               ],
               "title": "Sme Id"
             }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "current",
+                "published"
+              ],
+              "type": "string",
+              "description": "`current` (mặc định): revision hiện tại đã duyệt. `published`: bản đã gửi khách gần nhất, xem được cả khi RM đã mở revision nháp mới.",
+              "default": "current",
+              "title": "Revision"
+            },
+            "description": "`current` (mặc định): revision hiện tại đã duyệt. `published`: bản đã gửi khách gần nhất, xem được cả khi RM đã mở revision nháp mới."
           },
           {
             "name": "X-H4B-Consent",
@@ -7411,6 +7427,19 @@
           "detail": {
             "type": "string",
             "description": "Thông điệp tiếng Việt cho RM"
+          },
+          "reason_code": {
+            "type": "string",
+            "description": "Chỉ có với REVIEW_WORKFLOW_ERROR: lý do cụ thể để UI chọn tiêu đề",
+            "enum": [
+              "INVALID_STATE",
+              "BANNED_PHRASE",
+              "REASON_REQUIRED",
+              "NO_CHANGE",
+              "FOUR_EYES",
+              "NOT_FOUND",
+              "NOT_PUBLISHED"
+            ]
           },
           "sme_id": {
             "type": "string"

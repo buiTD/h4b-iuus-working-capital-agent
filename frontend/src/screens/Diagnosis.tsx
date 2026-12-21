@@ -160,8 +160,15 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
                     <span><strong>{lever.title}</strong><small>{lever.description}</small></span>
                   </label>
                   {value !== undefined && <div className="sim-inputs">
-                    <input type="range" aria-label={config.label + " thanh trượt"} min={config.min} max={config.max} step={config.step}
-                      value={Math.min(config.max, Math.max(config.min, Number(value) || 0))} disabled={optimizing} onChange={(event) => changeInput(lever.lever, event.target.value)} />
+                    {/* Equity has no default: an empty input sits the slider at 0 (not at the
+                        validation minimum of 1 VND) so it never suggests a value was chosen. */}
+                    <input type="range" aria-label={config.label + " thanh trượt"}
+                      min={lever.lever === "von_chu" ? 0 : config.min} max={config.max}
+                      step={lever.lever === "von_chu" ? Math.max(1, Math.round(config.max / 1000)) : config.step}
+                      value={value === "" ? (lever.lever === "von_chu" ? 0 : config.min) : Math.min(config.max, Math.max(config.min, Number(value) || 0))}
+                      aria-valuetext={value === "" ? "Chưa nhập" : undefined}
+                      className={value === "" ? "range-empty" : undefined}
+                      disabled={optimizing} onChange={(event) => changeInput(lever.lever, event.target.value === "0" && lever.lever === "von_chu" ? "" : event.target.value)} />
                     <label className="field"><span>{config.label}</span><input type="number" min={config.min} max={lever.lever === "von_chu" ? undefined : config.max} step={config.step}
                       value={value} disabled={optimizing} onChange={(event) => changeInput(lever.lever, event.target.value)} /></label>
                   </div>}

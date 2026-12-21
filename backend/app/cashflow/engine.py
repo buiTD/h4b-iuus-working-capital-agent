@@ -22,6 +22,7 @@ from app.cashflow.models import (
     WeeklyBalance,
 )
 from app.db import get_readonly_connection, parse_int
+from app.formatting import fmt_dec, fmt_int
 from app.mocks.models import Provenance
 from app.rules.appendix_a import (
     INVENTORY_OR_HARD_TYPES,
@@ -309,12 +310,14 @@ class CashflowAnalysisEngine:
         structural_confirmed = gate_met and corroborates
         if structural_confirmed:
             gate_note = (
-                f"Biên gộp trừ chi phí vận hành/doanh thu = {float(gross_delta * 100):.2f}% "
+                "Biên gộp trừ chi phí vận hành/doanh thu = "
+                f"{fmt_dec(float(gross_delta * 100), 2)}% "
                 f"và EBITDA âm {loss_months}/12 tháng: lỗ vận hành cơ cấu được xác nhận."
             )
         elif gate_met and not corroborates:
             gate_note = (
-                f"Biên gộp cho thấy lỗ cơ cấu ({float(gross_delta * 100):.2f}%) nhưng EBITDA "
+                "Biên gộp cho thấy lỗ cơ cấu "
+                f"({fmt_dec(float(gross_delta * 100), 2)}%) nhưng EBITDA "
                 f"chỉ âm {loss_months}/12 tháng: bằng chứng mâu thuẫn, cần RM xem xét "
                 "thay vì tự động phê chuẩn hoặc từ chối khoản vay."
             )
@@ -440,7 +443,7 @@ class CashflowAnalysisEngine:
             row.eligible = False
             row.first_rule_id = "D11"
             row.first_reason = (
-                f"Số tiền định lượng {amount:,} VND dưới mức tối thiểu 50.000.000 VND"
+                f"Số tiền định lượng {fmt_int(amount)} VND dưới mức tối thiểu 50.000.000 VND"
             )
             row.risk_note = "Nhu cầu quá nhỏ so với sàn khoản vay; ưu tiên phương án phi tín dụng"
             return row
@@ -771,9 +774,9 @@ def _vpbank_gap_reason(alternative: ProductOptionEvaluation, top: ProductOptionE
     parts: list[str] = []
     cost_delta = (alternative.estimated_cost_vnd or 0) - (top.estimated_cost_vnd or 0)
     if cost_delta > 0:
-        parts.append(f"chi phí ước tính cao hơn {cost_delta:,} VND")
+        parts.append(f"chi phí ước tính cao hơn {fmt_int(cost_delta)} VND")
     elif cost_delta < 0:
-        parts.append(f"chi phí ước tính thấp hơn {-cost_delta:,} VND")
+        parts.append(f"chi phí ước tính thấp hơn {fmt_int(-cost_delta)} VND")
     if alternative.score < top.score:
         parts.append(f"điểm xếp hạng thấp hơn ({alternative.score} so với {top.score})")
     if not alternative.timely and top.timely:

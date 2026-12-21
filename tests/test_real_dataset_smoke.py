@@ -2,39 +2,16 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
+from _real_data import SKIP_DB_REASON, locate_real_db
 from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.security.consent import ConsentStore
 
-DEFAULT_REAL_DB = (
-    Path(__file__).resolve().parents[2]
-    / "ai-working-capital-financing"
-    / "data"
-    / "working_capital.sqlite"
-)
+REAL_DB_PATH = locate_real_db()
 
-
-def _locate_real_db() -> Path | None:
-    env_path = os.environ.get("H4B_REAL_DATA_DB", "").strip()
-    if env_path:
-        candidate = Path(env_path).expanduser().resolve()
-        return candidate if candidate.exists() else None
-    if DEFAULT_REAL_DB.exists():
-        return DEFAULT_REAL_DB
-    return None
-
-
-REAL_DB_PATH = _locate_real_db()
-
-pytestmark = pytest.mark.skipif(
-    REAL_DB_PATH is None,
-    reason="Real working_capital.sqlite dataset is not present locally (e.g., in GitHub CI).",
-)
+pytestmark = pytest.mark.skipif(REAL_DB_PATH is None, reason=SKIP_DB_REASON)
 
 
 @pytest.mark.parametrize(

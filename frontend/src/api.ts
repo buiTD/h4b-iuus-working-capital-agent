@@ -435,12 +435,15 @@ export interface CustomerAdvisory {
 export class ApiError extends Error {
   status: number;
   code: string;
+  /** Finer-grained cause for REVIEW_WORKFLOW_ERROR (BANNED_PHRASE, NO_CHANGE, ...). */
+  reasonCode: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, reasonCode = "") {
     super(`${status}: ${message}`);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.reasonCode = reasonCode;
   }
 }
 
@@ -542,10 +545,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = res.statusText;
     let code = "";
+    let reasonCode = "";
     let smeId = "";
     try {
       const body = await res.json();
       code = typeof body.error === "string" ? body.error : "";
+      reasonCode = typeof body.reason_code === "string" ? body.reason_code : "";
       smeId = typeof body.sme_id === "string" ? body.sme_id : "";
       detail = detailToText(body.detail) || code || detail;
     } catch {
@@ -560,7 +565,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         window.dispatchEvent(new CustomEvent(CONSENT_REQUIRED_EVENT, { detail: { smeId: target } }));
       }
     }
-    throw new ApiError(res.status, code, detail);
+    throw new ApiError(res.status, code, detail, reasonCode);
   }
   const data = (await res.json()) as T;
   if (Array.isArray(data)) data.forEach((item) => item && typeof item === "object" && rememberReviewState(item));
@@ -714,12 +719,15 @@ export const api = {
         }),
       },
     ),
-  getCustomerAdvisory: (sessionId: string, smeId?: string) =>
-    request<CustomerAdvisory>(
-      `/api/v1/review/sessions/${sessionId}/customer-advisory${
-        smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
-      }`,
-    ),
+  getCustomerAdvisory: (sessionId: string, smeId?: string, revision: "current" | "published" = "current") => {
+    const params = new URLSearchParams();
+    if (smeId) params.set("sme_id", smeId);
+    if (revision === "published") params.set("revision", "published");
+    const query = params.toString();
+    return request<CustomerAdvisory>(
+      `/api/v1/review/sessions/${sessionId}/customer-advisory${query ? `?${query}` : ""}`,
+    );
+  },
 };
 
 export function fmtVnd(value: number | null | undefined, precision = 3): string {
@@ -732,6 +740,12 @@ export function fmtVnd(value: number | null | undefined, precision = 3): string 
     return (value / 1_000_000).toLocaleString("vi-VN", { maximumFractionDigits: 1 }) + " triệu";
   }
   return `${value.toLocaleString("vi-VN")} đ`;
+}
+
+/** Ratio as a Vietnamese percentage: 0.1036 -> "10,36%", 1 -> "100%". */
+export function fmtPct(ratio: number | null | undefined, digits = 1): string {
+  if (ratio === null || ratio === undefined || Number.isNaN(ratio)) return "—";
+  return `${(ratio * 100).toLocaleString("vi-VN", { minimumFractionDigits: 0, maximumFractionDigits: digits })}%`;
 }
 
 /** Full-precision VND amount, used in tooltips next to the compact fmtVnd value. */
