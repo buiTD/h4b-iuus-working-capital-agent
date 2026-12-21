@@ -42,6 +42,18 @@ def _create_session(client: TestClient) -> str:
     return body["session_id"]
 
 
+def approval_payload(actor: str, revision_no: int = 1) -> dict:
+    return {
+        "actor": actor,
+        "revision_no": revision_no,
+        "confirmations": {
+            "funding_and_repayment": True,
+            "risks_and_documents": True,
+            "customer_summary": True,
+        },
+    }
+
+
 def test_full_review_lifecycle_with_audit_trail_and_customer_export(
     review_client: TestClient,
 ) -> None:
@@ -64,11 +76,15 @@ def test_full_review_lifecycle_with_audit_trail_and_customer_export(
         == 409
     )
 
-    r = review_client.post(
-        f"/api/v1/review/sessions/{session_id}/approve", json={"actor": "rm_binh"}
-    )
+    approve_url = f"/api/v1/review/sessions/{session_id}/approve"
+    missing = approval_payload("rm_binh")
+    missing["confirmations"]["customer_summary"] = False
+    assert review_client.post(approve_url, json=missing).status_code == 422
+    assert review_client.post(approve_url, json=approval_payload("rm_binh", 2)).status_code == 409
+    r = review_client.post(approve_url, json=approval_payload("rm_binh"))
     assert r.json()["status"] == "approved"
     assert r.json()["approved_revision"] == 1
+    assert "bản tư vấn gửi khách" in r.json()["audit_trail"][-1]["reason"]
 
     # Approved revision is eligible for customer export.
     adv_approved = review_client.get(
@@ -79,7 +95,12 @@ def test_full_review_lifecycle_with_audit_trail_and_customer_export(
     assert adv_approved.json()["approved_by"] == "rm_binh"
     assert "không phải kết quả thẩm định" in adv_approved.json()["disclaimer"]
 
-    r = review_client.post(f"/api/v1/review/sessions/{session_id}/publish", json={"actor": "rm_an"})
+    publish_url = f"/api/v1/review/sessions/{session_id}/publish"
+    assert (
+        review_client.post(publish_url, json={"actor": "rm_an", "revision_no": 2}).status_code
+        == 409
+    )
+    r = review_client.post(publish_url, json={"actor": "rm_an", "revision_no": 1})
     body = r.json()
     assert body["status"] == "published"
     assert body["published_revision"] == 1
@@ -98,7 +119,9 @@ def test_edit_after_approval_and_publish_resets_to_draft_and_blocks_export(
 ) -> None:
     session_id = _create_session(review_client)
     review_client.post(f"/api/v1/review/sessions/{session_id}/submit", json={"actor": "rm_an"})
-    review_client.post(f"/api/v1/review/sessions/{session_id}/approve", json={"actor": "rm_an"})
+    review_client.post(
+        f"/api/v1/review/sessions/{session_id}/approve", json=approval_payload("rm_an")
+    )
 
     r = review_client.post(
         f"/api/v1/review/sessions/{session_id}/edit",
@@ -124,7 +147,9 @@ def test_edit_after_approval_and_publish_resets_to_draft_and_blocks_export(
 
     # Re-submit, approve, publish, then edit after publish also resets cleanly.
     review_client.post(f"/api/v1/review/sessions/{session_id}/submit", json={"actor": "rm_an"})
-    review_client.post(f"/api/v1/review/sessions/{session_id}/approve", json={"actor": "rm_an"})
+    review_client.post(
+        f"/api/v1/review/sessions/{session_id}/approve", json=approval_payload("rm_an", 2)
+    )
     review_client.post(f"/api/v1/review/sessions/{session_id}/publish", json={"actor": "rm_an"})
 
     adv_v2 = review_client.get(f"/api/v1/review/sessions/{session_id}/customer-advisory")
@@ -152,7 +177,9 @@ def test_scenario_change_resets_approval_and_exports_new_revision_after_reapprov
 ) -> None:
     session_id = _create_session(review_client)
     review_client.post(f"/api/v1/review/sessions/{session_id}/submit", json={"actor": "rm_an"})
-    review_client.post(f"/api/v1/review/sessions/{session_id}/approve", json={"actor": "rm_an"})
+    review_client.post(
+        f"/api/v1/review/sessions/{session_id}/approve", json=approval_payload("rm_an")
+    )
 
     r_scen = review_client.post(
         f"/api/v1/review/sessions/{session_id}/scenario?sme_id=SME_TRADING",
@@ -179,7 +206,9 @@ def test_scenario_change_resets_approval_and_exports_new_revision_after_reapprov
 
     # Re-submit & re-approve rev 2 -> export succeeds with scenario_applied
     review_client.post(f"/api/v1/review/sessions/{session_id}/submit", json={"actor": "rm_an"})
-    review_client.post(f"/api/v1/review/sessions/{session_id}/approve", json={"actor": "rm_an"})
+    review_client.post(
+        f"/api/v1/review/sessions/{session_id}/approve", json=approval_payload("rm_an", 2)
+    )
     adv = review_client.get(f"/api/v1/review/sessions/{session_id}/customer-advisory")
     assert adv.status_code == 200
     assert adv.json()["exported_revision_no"] == 2
@@ -270,7 +299,7 @@ def test_review_session_requires_active_consent_and_blocks_after_revoke(
     assert rev.json()["revoked"] is True
 
     r_app_blocked = client.post(
-        f"/api/v1/review/sessions/{sess_id}/approve", json={"actor": "rm_an"}
+        f"/api/v1/review/sessions/{sess_id}/approve", json=approval_payload("rm_an")
     )
     assert r_app_blocked.status_code == 403
     assert r_app_blocked.json()["error"] == "CONSENT_REQUIRED"
@@ -291,7 +320,7 @@ def test_review_session_requires_active_consent_and_blocks_after_revoke(
     ).json()["consent_id"]
     assert (
         client.post(
-            f"/api/v1/review/sessions/{sess_id}/approve", json={"actor": "rm_an"}
+            f"/api/v1/review/sessions/{sess_id}/approve", json=approval_payload("rm_an")
         ).status_code
         == 200
     )

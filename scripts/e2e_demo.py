@@ -113,11 +113,20 @@ def run_case(client: httpx.Client, sme: str) -> None:
     )
     sid = sess["session_id"]
     for action, actor in (("submit", "e2e_maker"), ("approve", "e2e_checker"), ("publish", "e2e")):
+        payload = {"actor": actor}
+        if action in {"approve", "publish"}:
+            payload["revision_no"] = sess["current_revision"]
+        if action == "approve":
+            payload["confirmations"] = {
+                "funding_and_repayment": True,
+                "risks_and_documents": True,
+                "customer_summary": True,
+            }
         sess = post(
             f"/api/v1/review/sessions/{sid}/{action}",
             f"review {action}",
             extra={"X-H4B-Review-State": sess["state_token"]} if sess.get("state_token") else None,
-            json={"actor": actor},
+            json=payload,
         )
     if sess["status"] != "published":
         raise StepFailed(f"review: status {sess['status']} sau publish")

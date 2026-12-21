@@ -45,14 +45,16 @@ test.describe("Consent gate (BR-12, UC-06)", () => {
       res.url().endsWith("/diagnosis/SME0009/optimize") && res.request().method() === "POST");
     await page.getByRole("button", { name: "Chạy mô phỏng", exact: true }).click();
     expect((await evaluated).ok()).toBe(true);
-    await expect(page.getByText("RM dùng kết quả này", { exact: false })).toBeVisible();
+    await expect(page.getByText("Bạn có thể mang kết quả này", { exact: false })).toBeVisible();
     await expect(page.locator(".workspace-breadcrumb strong")).toHaveText("Phân tích & Tối ưu");
     await goStep(page, "Dự báo dòng tiền");
     await expect(page.getByRole("heading", { name: "Số dư tiền mặt theo tuần" })).toBeVisible();
     await expect(page.locator(".decision-banner").filter({ visible: true })).toContainText("270–365 ngày");
     await expect(page.getByText("Nhánh 4b", { exact: true })).toHaveCount(0);
-    await goStep(page, "So sánh phương án");
+    await goStep(page, "Phân tích & Tối ưu");
+    await page.getByRole("button", { name: "So sánh với phương án vay" }).click();
     await expect(page.getByRole("heading", { name: "Bảng xếp hạng phương án" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Nhu cầu vốn trước và sau mô phỏng" })).toBeVisible();
     await expect(page.locator(".top-consent")).toHaveText("Đã cấp quyền");
     await expectNoConsentError(page);
   });

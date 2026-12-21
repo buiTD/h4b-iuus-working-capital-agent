@@ -147,7 +147,7 @@ export function describeError(error: unknown): { title: string; detail: string; 
           NO_CHANGE: "Không có thay đổi để lưu",
           FOUR_EYES: "Cần một RM khác phê duyệt",
           NOT_FOUND: "Không tìm thấy phiên review",
-          NOT_PUBLISHED: "Chưa có bản tư vấn đã gửi khách",
+          NOT_PUBLISHED: "Chưa có bản tư vấn đã chốt",
         };
         return { title: titles[error.reasonCode] ?? "Thao tác chưa hợp lệ ở trạng thái hiện tại", detail: raw, consent: false };
       }

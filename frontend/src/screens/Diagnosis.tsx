@@ -10,6 +10,7 @@ interface Props {
   consented: boolean;
   onGoConsent: () => void;
   onComplete: () => void;
+  onCompare: (result: OptimizeResponse) => void;
 }
 
 type Evidence = { title: string; code: string; severity: "critical" | "warning" | "info"; detail: string; amount?: number; source: string };
@@ -32,7 +33,7 @@ function leverControl(lever: Lever) {
   }
 }
 
-export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }: Props) {
+export default function Diagnosis({ smeId, consented, onGoConsent, onComplete, onCompare }: Props) {
   const [report, setReport] = useState<DiagnosisReport | null>(null);
   const [optimized, setOptimized] = useState<OptimizeResponse | null>(null);
   const [selected, setSelected] = useState<Partial<Record<Lever["lever"], string>>>({});
@@ -196,7 +197,10 @@ export default function Diagnosis({ smeId, consented, onGoConsent, onComplete }:
                   {needDelta !== 0 && <> <Money value={Math.abs(needDelta)} /></>}
                 </strong>
                 <ul className="bullet-list">{optimized.applied_levers.map((detail, index) => <li key={index}>{detail}</li>)}</ul>
-                <p className="muted small">RM dùng kết quả này để cân nhắc giảm vay. Dự báo và so sánh phương án bên cạnh vẫn dùng dòng tiền cơ sở.</p>
+                <p className="muted small">Bạn có thể mang kết quả này sang màn so sánh để cân nhắc cần vay bao nhiêu.</p>
+                <button type="button" className="btn-secondary" onClick={() => onCompare(optimized)}>
+                  So sánh với phương án vay <ArrowRight size={16} />
+                </button>
                 {Boolean(optimized.payables_after_horizon?.length) &&
                   <Notice tone="warn" title="Còn khoản phải trả sau tuần 26">
                     <ul className="bullet-list">{optimized.payables_after_horizon?.map((bill) =>

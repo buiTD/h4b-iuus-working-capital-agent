@@ -189,6 +189,7 @@ export interface DiagnosisReport {
 }
 
 export interface OptimizeResponse {
+  sme_id: string;
   funding_need_before_26w_vnd: number;
   funding_need_after_26w_vnd: number;
   reduction_vnd: number;
@@ -400,6 +401,12 @@ export interface ReviewSession {
     overrides?: { amount_vnd?: number; ma_san_pham?: string };
     scenario?: { invoice_id: string; delay_days: number } | null;
   };
+}
+
+export interface ReviewConfirmations {
+  funding_and_repayment: boolean;
+  risks_and_documents: boolean;
+  customer_summary: boolean;
 }
 
 export interface CustomerAdvisory {
@@ -616,7 +623,7 @@ export const api = {
   revokeConsent: (smeId: string, consentId: string) =>
     request(`/api/v1/consent/${smeId}/${consentId}/revoke`, { method: "POST", body: JSON.stringify({}) }),
   revokeCaseConsents: async (smeId: string) => {
-    // The token travels with this call so every instance records the revocation.
+    // The serving instance records the revocation and this tab drops its token.
     try {
       return await request<{ revoked_count: number }>(`/api/v1/consent/${smeId}/revoke`, { method: "POST" });
     } finally {
@@ -665,16 +672,21 @@ export const api = {
     request<ReviewSession>(
       `/api/v1/review/sessions/${sessionId}${smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""}`,
     ),
-  act: (sessionId: string, action: string, actor: string, reason = "", smeId?: string) =>
+  act: (sessionId: string, action: string, actor: string, reason = "", smeId?: string, revision?: number) =>
     request<ReviewSession>(
       `/api/v1/review/sessions/${sessionId}/${action}${
         smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""
       }`,
       {
         method: "POST",
-        body: JSON.stringify({ actor, reason }),
+        body: JSON.stringify({ actor, reason, revision_no: revision }),
       },
     ),
+  approveSession: (sessionId: string, smeId: string, actor: string, revision: number, confirmations: ReviewConfirmations) =>
+    request<ReviewSession>(`/api/v1/review/sessions/${sessionId}/approve?sme_id=${encodeURIComponent(smeId)}`, {
+      method: "POST",
+      body: JSON.stringify({ actor, revision_no: revision, confirmations }),
+    }),
   editSession: (
     sessionId: string,
     actor: string,

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from tests.test_review import _create_session, review_client  # noqa: F401  (fixture)
+from tests.test_review import _create_session, approval_payload, review_client  # noqa: F401  (fixture)
 
 from app.formatting import fmt_dec, fmt_int, fmt_pct
 from app.llm.guardrails import validate_scenario_payload
@@ -16,7 +16,11 @@ BASE = "/api/v1/review/sessions"
 
 
 def _go(client: TestClient, sid: str, action: str, actor: str = "rm_an") -> dict:
-    r = client.post(f"{BASE}/{sid}/{action}", json={"actor": actor})
+    payload = {"actor": actor}
+    if action == "approve":
+        current = client.get(f"{BASE}/{sid}").json()["current_revision"]
+        payload = approval_payload(actor, current)
+    r = client.post(f"{BASE}/{sid}/{action}", json=payload)
     assert r.status_code == 200, r.text
     return r.json()
 

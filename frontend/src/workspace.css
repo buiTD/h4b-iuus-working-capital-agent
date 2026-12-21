@@ -485,3 +485,12 @@ button.evidence-tile:hover { background: #eaf6f0; border-color: #b8dbcd; }
 @media (prefers-reduced-motion: reduce) {
   .workspace-screen > div:not([hidden]), .sim-bar > span { animation: none; transition: none; }
 }
+.review-confirmations {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.review-confirmations legend { padding: 0 4px; font-weight: 650; }
