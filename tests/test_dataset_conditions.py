@@ -114,10 +114,10 @@ def test_dataset_rule_d12_tenor_penalty_and_exclusion_in_scoring() -> None:
         days_used=76,  # > 1.25 x 60
         tenor_days=60,
     )
-    assert base == 89
-    assert at_threshold == 96  # tenor score saturates at 1.0, no penalty
-    assert penalized == 71  # 96 - 25 penalty
-    assert 0 <= penalized < base <= 100
+    assert base.total == 89
+    assert at_threshold.total == 96  # tenor score saturates at 1.0, no penalty
+    assert penalized.total == 71  # 96 - 25 penalty
+    assert 0 <= penalized.total < base.total <= 100
 
 
 def test_score_urgent_weights_apply_when_deadline_within_4_days() -> None:
@@ -142,6 +142,6 @@ def test_score_urgent_weights_apply_when_deadline_within_4_days() -> None:
         days_used=14,
         tenor_days=90,
     )
-    assert timely > late
+    assert timely.total > late.total
     # 40% weight on timeliness gap (1.0 vs 0.15) -> 34 points difference.
-    assert timely - late == 34
+    assert timely.total - late.total == 34

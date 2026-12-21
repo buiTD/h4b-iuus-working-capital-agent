@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from app.runtime_db import RuntimeStore, shared_database
 from app.security.pii import redact_text_for_log
 from app.security.state_token import InvalidStateToken, sign_state, verify_state
 
@@ -38,7 +37,8 @@ def consent_mode() -> str:
     instance has its own ``/tmp`` database.
     """
     mode = os.environ.get("H4B_CONSENT_MODE", "store").strip().lower()
-    return "token" if mode == "token" else "store"
+    restricted = os.getenv("H4B_AUTH_MODE", "sandbox").strip().lower() != "sandbox"
+    return "token" if mode == "token" and not shared_database() and not restricted else "store"
 
 
 class ConsentRequiredError(PermissionError):
@@ -162,13 +162,11 @@ class ConsentStore:
     """Consent history in the app database, with an in-memory option for fixtures."""
 
     def __init__(self, db_path: Path | str = ":memory:") -> None:
-        self._lock = Lock()
-        if str(db_path) != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.executescript("""
+        self._db = RuntimeStore(
+            db_path,
+            """
             CREATE TABLE IF NOT EXISTS consent_records (
-                seq INTEGER PRIMARY KEY,
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 consent_id TEXT NOT NULL UNIQUE,
                 sme_id TEXT NOT NULL,
                 payload TEXT NOT NULL,
@@ -176,7 +174,8 @@ class ConsentStore:
             );
             CREATE INDEX IF NOT EXISTS consent_records_sme_seq
                 ON consent_records(sme_id, seq);
-        """)
+        """,
+        )
 
     def record_consent(
         self,
@@ -202,8 +201,8 @@ class ConsentStore:
             revoked=False,
             note=redact_text_for_log(note.strip()),
         )
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self._db.transaction() as conn:
+            conn.execute(
                 "INSERT INTO consent_records(consent_id, sme_id, payload) VALUES (?, ?, ?)",
                 (record.consent_id, normalized_sme, record.model_dump_json()),
             )
@@ -227,8 +226,8 @@ class ConsentStore:
     def list_consents(self, sme_id: str) -> list[ConsentRecord]:
         """Return all consent records belonging strictly to sme_id."""
         normalized = sme_id.strip()
-        with self._lock:
-            rows = self._conn.execute(
+        with self._db.transaction() as conn:
+            rows = conn.execute(
                 "SELECT payload, revoked_at_utc FROM consent_records WHERE sme_id = ? ORDER BY seq",
                 (normalized,),
             ).fetchall()
@@ -238,6 +237,8 @@ class ConsentStore:
             )
             for payload, revoked in rows
         ]
+        if shared_database(self._db.location):
+            return local
         known = {record.consent_id: record for record in local}
         token_mode = consent_mode() == "token"
         merged = [record for record in local if record.revoked or not token_mode]
@@ -257,13 +258,16 @@ class ConsentStore:
         """Persist revocation for tokens presented with this request (cross-instance)."""
         now = datetime.now(UTC).isoformat()
         count = 0
-        with self._lock, self._conn:
+        if shared_database(self._db.location):
+            return 0
+        with self._db.transaction() as conn:
             for record in _presented.get():
                 if record.sme_id != sme_id or (consent_id and record.consent_id != consent_id):
                     continue
-                inserted = self._conn.execute(
-                    "INSERT OR IGNORE INTO consent_records"
-                    "(consent_id, sme_id, payload, revoked_at_utc) VALUES (?, ?, ?, ?)",
+                inserted = conn.execute(
+                    "INSERT INTO consent_records"
+                    "(consent_id, sme_id, payload, revoked_at_utc) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(consent_id) DO NOTHING",
                     (record.consent_id, sme_id, record.model_dump_json(), now),
                 )
                 count += inserted.rowcount
@@ -273,8 +277,8 @@ class ConsentStore:
         """Revoke an existing consent record owned by sme_id."""
         if self._tombstone_presented(sme_id.strip(), consent_id):
             return True
-        with self._lock, self._conn:
-            updated = self._conn.execute(
+        with self._db.transaction() as conn:
+            updated = conn.execute(
                 "UPDATE consent_records SET revoked_at_utc = COALESCE(revoked_at_utc, ?) "
                 "WHERE sme_id = ? AND consent_id = ?",
                 (datetime.now(UTC).isoformat(), sme_id.strip(), consent_id),
@@ -284,8 +288,8 @@ class ConsentStore:
     def revoke_all(self, sme_id: str) -> int:
         """Revoke every active scope for this case (local rows and presented tokens)."""
         tombstoned = self._tombstone_presented(sme_id.strip())
-        with self._lock, self._conn:
-            updated = self._conn.execute(
+        with self._db.transaction() as conn:
+            updated = conn.execute(
                 "UPDATE consent_records SET revoked_at_utc = ? "
                 "WHERE sme_id = ? AND revoked_at_utc IS NULL",
                 (datetime.now(UTC).isoformat(), sme_id.strip()),
@@ -294,8 +298,8 @@ class ConsentStore:
 
     def clear(self) -> None:
         """Reset all stored consent records (for tests)."""
-        with self._lock, self._conn:
-            self._conn.execute("DELETE FROM consent_records")
+        with self._db.transaction() as conn:
+            conn.execute("DELETE FROM consent_records")
 
 
 def collect_consent_ids(

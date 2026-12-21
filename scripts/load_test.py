@@ -24,6 +24,12 @@ ROUTES = (
     ("stress_test", "POST", f"/stress-test/{CASE}",
      {"invoice_id": "AR-SME0009-0055", "delay_days": 14}),
 )
+WORKSPACE_ROUTES = (
+    ("portfolio", "GET", "/workspace/portfolio", None),
+    ("history", "GET", f"/review/sessions?sme_id={CASE}", None),
+    ("alerts", "GET", f"/workspace/{CASE}/alerts", None),
+    ("saved_scenarios", "GET", f"/workspace/{CASE}/scenarios", None),
+)
 
 
 def percentile(samples: list[float], fraction: float) -> float | None:
@@ -32,7 +38,7 @@ def percentile(samples: list[float], fraction: float) -> float | None:
     return round(sorted(samples)[math.ceil(len(samples) * fraction) - 1], 1)
 
 
-def measure(client: httpx.Client, concurrency: int, rounds: int) -> dict:
+def measure(client: httpx.Client, concurrency: int, rounds: int, routes: tuple = ROUTES) -> dict:
     def send(route: tuple) -> tuple[str, str, float]:
         name, method, path, payload = route
         started = time.perf_counter()
@@ -53,13 +59,13 @@ def measure(client: httpx.Client, concurrency: int, rounds: int) -> dict:
     errors: Counter[str] = Counter()
     started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        for name, code, elapsed in pool.map(send, ROUTES * rounds):
+        for name, code, elapsed in pool.map(send, routes * rounds):
             if code == "200":
                 timings[name].append(elapsed)
             else:
                 errors[f"{name}:{code}"] += 1
     elapsed = time.perf_counter() - started
-    total = rounds * len(ROUTES)
+    total = rounds * len(routes)
     return {
         "concurrency": concurrency,
         "requests": total,
@@ -72,7 +78,7 @@ def measure(client: httpx.Client, concurrency: int, rounds: int) -> dict:
                 "p50_ms": percentile(timings[name], 0.50),
                 "p95_ms": percentile(timings[name], 0.95),
             }
-            for name, *_ in ROUTES
+            for name, *_ in routes
         },
     }
 
@@ -83,6 +89,9 @@ def main() -> int:
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 5, 10])
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--workspace", action="store_true", help="Include portfolio and history reads."
+    )
     args = parser.parse_args()
     url = urlsplit(args.base_url)
     if url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}:
@@ -95,10 +104,11 @@ def main() -> int:
         consent = client.post("consent", json={"sme_id": CASE, "channel": "sandbox_load_test"})
         consent.raise_for_status()
         client.headers["X-H4B-Consent"] = consent.json()["consent_token"]
-        warmup = measure(client, 1, 1)
+        routes = ROUTES + WORKSPACE_ROUTES if args.workspace else ROUTES
+        warmup = measure(client, 1, 1, routes)
         if warmup["errors"]:
             parser.error(f"Warmup failed: {warmup['errors']}")
-        results = [measure(client, level, args.rounds) for level in args.concurrency]
+        results = [measure(client, level, args.rounds, routes) for level in args.concurrency]
     report = json.dumps({"case": CASE, "model_calls": 0, "results": results}, indent=2)
     if args.output:
         args.output.write_text(report + "\n", encoding="utf-8")

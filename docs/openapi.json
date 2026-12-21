@@ -6,6 +6,249 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/auth/config": {
+      "get": {
+        "tags": [
+          "workspace access"
+        ],
+        "summary": "Workspace Config",
+        "operationId": "workspace_config_api_v1_auth_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Workspace Config Api V1 Auth Config Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": []
+      }
+    },
+    "/api/v1/auth/session": {
+      "post": {
+        "tags": [
+          "workspace access"
+        ],
+        "summary": "Workspace Login",
+        "operationId": "workspace_login_api_v1_auth_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Workspace Login Api V1 Auth Session Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": []
+      },
+      "delete": {
+        "tags": [
+          "workspace access"
+        ],
+        "summary": "Workspace Logout",
+        "operationId": "workspace_logout_api_v1_auth_session_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Workspace Logout Api V1 Auth Session Delete"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "workspace access"
+        ],
+        "summary": "Workspace Identity",
+        "operationId": "workspace_identity_api_v1_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Workspace Identity Api V1 Auth Me Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/auth/assignments": {
+      "post": {
+        "tags": [
+          "workspace access"
+        ],
+        "summary": "Workspace Assign",
+        "operationId": "workspace_assign_api_v1_auth_assignments_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Assignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Workspace Assign Api V1 Auth Assignments Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -74,9 +317,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
         },
-        "parameters": []
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/consent/{sme_id}/status": {
@@ -101,7 +353,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -139,8 +391,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/consent/{sme_id}": {
@@ -165,7 +426,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -205,8 +466,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/consent/{sme_id}/revoke": {
@@ -231,7 +501,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -271,8 +541,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/consent/{sme_id}/{consent_id}/revoke": {
@@ -306,7 +585,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -350,8 +629,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/mocks/cic/{sme_id}": {
@@ -373,10 +661,28 @@
             }
           },
           {
+            "name": "simulation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "normal",
+                "timeout_once",
+                "timeout",
+                "unavailable",
+                "stale",
+                "conflict"
+              ],
+              "type": "string",
+              "default": "normal",
+              "title": "Simulation"
+            }
+          },
+          {
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -432,8 +738,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/mocks/core-banking/{sme_id}": {
@@ -467,10 +782,28 @@
             }
           },
           {
+            "name": "simulation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "normal",
+                "timeout_once",
+                "timeout",
+                "unavailable",
+                "stale",
+                "conflict"
+              ],
+              "type": "string",
+              "default": "normal",
+              "title": "Simulation"
+            }
+          },
+          {
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -526,8 +859,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/mocks/e-invoice/{sme_id}": {
@@ -561,10 +903,28 @@
             }
           },
           {
+            "name": "simulation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "normal",
+                "timeout_once",
+                "timeout",
+                "unavailable",
+                "stale",
+                "conflict"
+              ],
+              "type": "string",
+              "default": "normal",
+              "title": "Simulation"
+            }
+          },
+          {
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -620,8 +980,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/eligibility/{sme_id}": {
@@ -656,7 +1025,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -712,8 +1081,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/eligibility/{sme_id}/{ma_san_pham}": {
@@ -747,7 +1125,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -803,8 +1181,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/cashflow/forecast/{sme_id}": {
@@ -829,7 +1216,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -885,8 +1272,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/cashflow/analyze/{sme_id}": {
@@ -945,7 +1341,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1001,8 +1397,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/cashflow/evaluate/{sme_id}": {
@@ -1061,7 +1466,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1117,8 +1522,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       },
       "post": {
         "tags": [
@@ -1141,7 +1555,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1207,8 +1621,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/diagnosis/{sme_id}": {
@@ -1233,7 +1656,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1289,8 +1712,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/diagnosis/{sme_id}/optimize": {
@@ -1315,7 +1747,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1381,8 +1813,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/stress-test/{sme_id}": {
@@ -1407,7 +1848,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1473,8 +1914,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/stress-test/{sme_id}/presets": {
@@ -1515,7 +1965,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1588,8 +2038,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/advisory/status": {
@@ -1624,9 +2083,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
         },
-        "parameters": []
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/advisory/{sme_id}/chat": {
@@ -1651,7 +2119,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1717,8 +2185,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/advisory/{sme_id}/traces": {
@@ -1755,7 +2232,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1815,8 +2292,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/advisory/{sme_id}/suggested-scenarios": {
@@ -1841,7 +2327,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1901,8 +2387,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/credit-file/{sme_id}/{ma_san_pham}": {
@@ -1936,7 +2431,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -1992,8 +2487,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions": {
@@ -2074,6 +2578,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
         },
         "parameters": [
@@ -2081,7 +2588,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2090,11 +2597,17 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
           }
+        ],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
         ]
       },
       "get": {
@@ -2119,7 +2632,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2128,7 +2641,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2198,8 +2711,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}": {
@@ -2240,7 +2762,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2249,7 +2771,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2315,8 +2837,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/submit": {
@@ -2357,7 +2888,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2366,7 +2897,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2442,8 +2973,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/edit": {
@@ -2484,7 +3024,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2493,7 +3033,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2569,8 +3109,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/scenario": {
@@ -2611,7 +3160,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2620,7 +3169,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2696,8 +3245,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/return": {
@@ -2738,7 +3296,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2747,7 +3305,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2823,8 +3381,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/approve": {
@@ -2865,7 +3432,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -2874,7 +3441,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -2950,8 +3517,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/publish": {
@@ -2992,7 +3568,7 @@
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -3001,7 +3577,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -3077,8 +3653,17 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/review/sessions/{session_id}/customer-advisory": {
@@ -3132,10 +3717,29 @@
             "description": "`current` (mặc định): revision hiện tại đã duyệt. `published`: bản đã gửi khách gần nhất, xem được cả khi RM đã mở revision nháp mới."
           },
           {
+            "name": "revision_no",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Chỉ xem phiên bản đã chốt này.",
+              "title": "Revision No"
+            },
+            "description": "Chỉ xem phiên bản đã chốt này."
+          },
+          {
             "name": "X-H4B-Consent",
             "in": "header",
             "required": false,
-            "description": "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless (H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8).",
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
             "schema": {
               "type": "string"
             }
@@ -3144,7 +3748,7 @@
             "name": "X-H4B-Review-State",
             "in": "header",
             "required": false,
-            "description": "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token.",
+            "description": "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token.",
             "schema": {
               "type": "string"
             }
@@ -3210,8 +3814,782 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
           }
-        }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/portfolio": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Portfolio",
+        "operationId": "workspace_portfolio_api_v1_workspace_portfolio_get",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 25,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/{sme_id}/scenarios": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Scenarios",
+        "operationId": "workspace_scenarios_api_v1_workspace__sme_id__scenarios_get",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SavedScenario"
+                  },
+                  "title": "Response Workspace Scenarios Api V1 Workspace  Sme Id  Scenarios Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      },
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Save Scenario",
+        "operationId": "workspace_save_scenario_api_v1_workspace__sme_id__scenarios_post",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StressTestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedScenario"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/{sme_id}/alerts": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Alerts",
+        "operationId": "workspace_alerts_api_v1_workspace__sme_id__alerts_get",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkspaceAlert"
+                  },
+                  "title": "Response Workspace Alerts Api V1 Workspace  Sme Id  Alerts Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/{sme_id}/events": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Simulate",
+        "operationId": "workspace_simulate_api_v1_workspace__sme_id__events_post",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitoringEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceAlert"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/{sme_id}/alerts/{alert_id}/acknowledge": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Acknowledge",
+        "operationId": "workspace_acknowledge_api_v1_workspace__sme_id__alerts__alert_id__acknowledge_post",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Alert Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceAlert"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/{sme_id}/productivity": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Productivity",
+        "operationId": "workspace_productivity_api_v1_workspace__sme_id__productivity_get",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductivityOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/workspace/{sme_id}/handover": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Workspace Handover",
+        "operationId": "workspace_handover_api_v1_workspace__sme_id__handover_post",
+        "parameters": [
+          {
+            "name": "sme_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sme Id"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "summary",
+                "changes",
+                "pending",
+                "handover"
+              ],
+              "type": "string",
+              "default": "handover",
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "X-H4B-Consent",
+            "in": "header",
+            "required": false,
+            "description": "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoverOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
       }
     }
   },
@@ -3567,6 +4945,28 @@
         ],
         "title": "AffectedRepaymentSource",
         "description": "Repayment source impacted by delaying an inflow invoice or order."
+      },
+      "Assignment": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9_.-]+$",
+            "title": "Username"
+          },
+          "sme_id": {
+            "type": "string",
+            "pattern": "^SME[0-9A-Z_]{1,26}$",
+            "title": "Sme Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "sme_id"
+        ],
+        "title": "Assignment"
       },
       "AuditEntry": {
         "properties": {
@@ -4096,6 +5496,16 @@
               }
             ]
           },
+          "calculation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForecastEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "provenance": {
             "$ref": "#/components/schemas/Provenance"
           }
@@ -4459,6 +5869,29 @@
         ],
         "title": "CoreBankingResponse",
         "description": "Simulated Core Banking accounts, balances, reconciliation, and transactions."
+      },
+      "Credentials": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9_.-]+$",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "Credentials"
       },
       "CreditFileChecklist": {
         "properties": {
@@ -5290,6 +6723,39 @@
         "title": "ExistingCreditLimitSummary",
         "description": "Existing working-capital credit facility summary from Core Banking."
       },
+      "ForecastEvidence": {
+        "properties": {
+          "monthly_operating_expense_vnd": {
+            "type": "integer",
+            "title": "Monthly Operating Expense Vnd"
+          },
+          "buffer_days": {
+            "type": "integer",
+            "title": "Buffer Days"
+          },
+          "buffer_floor_vnd": {
+            "type": "integer",
+            "title": "Buffer Floor Vnd"
+          },
+          "buffer_rounding_vnd": {
+            "type": "integer",
+            "title": "Buffer Rounding Vnd"
+          },
+          "funding_rounding_vnd": {
+            "type": "integer",
+            "title": "Funding Rounding Vnd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "monthly_operating_expense_vnd",
+          "buffer_days",
+          "buffer_floor_vnd",
+          "buffer_rounding_vnd",
+          "funding_rounding_vnd"
+        ],
+        "title": "ForecastEvidence"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -5302,6 +6768,66 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HandoverFact": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "analysis",
+              "history",
+              "alerts"
+            ],
+            "title": "Source"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "reference",
+          "text"
+        ],
+        "title": "HandoverFact"
+      },
+      "HandoverOut": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "changes",
+              "pending",
+              "handover"
+            ],
+            "title": "Mode"
+          },
+          "llm_used": {
+            "type": "boolean",
+            "title": "Llm Used"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/HandoverFact"
+            },
+            "type": "array",
+            "title": "Facts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "llm_used",
+          "facts"
+        ],
+        "title": "HandoverOut"
       },
       "ManualFallbackOption": {
         "properties": {
@@ -5381,6 +6907,17 @@
             ],
             "title": "Output Tokens"
           },
+          "output_limit_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Limit Tokens"
+          },
           "cached_input_tokens": {
             "anyOf": [
               {
@@ -5416,6 +6953,111 @@
         ],
         "title": "ModelUsage",
         "description": "Metadata for one attempted model request, with no prompt or raw case data."
+      },
+      "MonitoringEvent": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "invoice_delayed",
+              "payment_received",
+              "unexpected_expense",
+              "revenue_decline",
+              "credit_changed",
+              "document_expired",
+              "consent_revoked"
+            ],
+            "title": "Kind"
+          },
+          "invoice_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Id"
+          },
+          "delay_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 28.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delay Days"
+          },
+          "amount_vnd": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Vnd"
+          },
+          "week": {
+            "type": "integer",
+            "maximum": 26.0,
+            "minimum": 1.0,
+            "title": "Week",
+            "default": 1
+          },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          },
+          "credit_group": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credit Group"
+          },
+          "document_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "MonitoringEvent"
       },
       "NonCreditLever": {
         "properties": {
@@ -5729,6 +7371,201 @@
         "title": "PolicyReference",
         "description": "Reviewed system policy excerpt and its document source."
       },
+      "PortfolioCase": {
+        "properties": {
+          "sme_id": {
+            "type": "string",
+            "title": "Sme Id"
+          },
+          "consented": {
+            "type": "boolean",
+            "title": "Consented",
+            "default": false
+          },
+          "funding_need_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Need Vnd"
+          },
+          "shortage_within_30_days": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shortage Within 30 Days"
+          },
+          "awaiting_review": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Awaiting Review"
+          },
+          "missing_documents": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Documents"
+          },
+          "repayment_warning": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repayment Warning"
+          },
+          "open_alerts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Alerts"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "title": "Unavailable",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "sme_id"
+        ],
+        "title": "PortfolioCase"
+      },
+      "PortfolioOut": {
+        "properties": {
+          "assigned": {
+            "type": "integer",
+            "title": "Assigned"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioCase"
+            },
+            "type": "array",
+            "title": "Cases"
+          },
+          "visible_financial_cases": {
+            "type": "integer",
+            "title": "Visible Financial Cases"
+          },
+          "shortage_within_30_days": {
+            "type": "integer",
+            "title": "Shortage Within 30 Days"
+          },
+          "awaiting_review": {
+            "type": "integer",
+            "title": "Awaiting Review"
+          },
+          "missing_documents": {
+            "type": "integer",
+            "title": "Missing Documents"
+          },
+          "repayment_warning": {
+            "type": "integer",
+            "title": "Repayment Warning"
+          },
+          "needs_reassessment": {
+            "type": "integer",
+            "title": "Needs Reassessment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "assigned",
+          "offset",
+          "next_offset",
+          "cases",
+          "visible_financial_cases",
+          "shortage_within_30_days",
+          "awaiting_review",
+          "missing_documents",
+          "repayment_warning",
+          "needs_reassessment"
+        ],
+        "title": "PortfolioOut"
+      },
+      "PricingEvidence": {
+        "properties": {
+          "calculation_days": {
+            "type": "integer",
+            "title": "Calculation Days"
+          },
+          "interest_rate_annual": {
+            "type": "number",
+            "title": "Interest Rate Annual"
+          },
+          "fee_rate": {
+            "type": "number",
+            "title": "Fee Rate"
+          },
+          "interest_vnd": {
+            "type": "integer",
+            "title": "Interest Vnd"
+          },
+          "fee_vnd": {
+            "type": "integer",
+            "title": "Fee Vnd"
+          },
+          "uses_estimated_days": {
+            "type": "boolean",
+            "title": "Uses Estimated Days",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "calculation_days",
+          "interest_rate_annual",
+          "fee_rate",
+          "interest_vnd",
+          "fee_vnd"
+        ],
+        "title": "PricingEvidence"
+      },
       "ProductEligibilityResult": {
         "properties": {
           "sme_id": {
@@ -5962,6 +7799,16 @@
             ],
             "title": "Estimated Cost Vnd"
           },
+          "pricing_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PricingEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "payoff_date": {
             "anyOf": [
               {
@@ -6004,6 +7851,16 @@
             "type": "integer",
             "title": "Score",
             "default": 0
+          },
+          "score_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoreEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason_gap": {
             "type": "string",
@@ -6064,6 +7921,61 @@
         ],
         "title": "ProductOptionEvaluation",
         "description": "Sizing, timing, pricing, and post-payoff feasibility for a single product."
+      },
+      "ProductivityOut": {
+        "properties": {
+          "started_sessions": {
+            "type": "integer",
+            "title": "Started Sessions"
+          },
+          "published_sessions": {
+            "type": "integer",
+            "title": "Published Sessions"
+          },
+          "published_completion_count": {
+            "type": "integer",
+            "title": "Published Completion Count"
+          },
+          "median_elapsed_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Elapsed Minutes"
+          },
+          "revisions": {
+            "type": "integer",
+            "title": "Revisions"
+          },
+          "ai_traces_in_sample": {
+            "type": "integer",
+            "title": "Ai Traces In Sample"
+          },
+          "provider_calls_in_sample": {
+            "type": "integer",
+            "title": "Provider Calls In Sample"
+          },
+          "sample_limit": {
+            "type": "integer",
+            "title": "Sample Limit",
+            "default": 100
+          }
+        },
+        "type": "object",
+        "required": [
+          "started_sessions",
+          "published_sessions",
+          "published_completion_count",
+          "median_elapsed_minutes",
+          "revisions",
+          "ai_traces_in_sample",
+          "provider_calls_in_sample"
+        ],
+        "title": "ProductivityOut"
       },
       "Provenance": {
         "properties": {
@@ -6675,6 +8587,169 @@
         "title": "ReviewSessionOut",
         "description": "Full review session state with revisions and audit trail."
       },
+      "ReviewSnapshot": {
+        "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "funding_need_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Need Vnd"
+          },
+          "safety_buffer_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Safety Buffer Vnd"
+          },
+          "product_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Id"
+          },
+          "amount_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Vnd"
+          },
+          "estimated_cost_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Vnd"
+          },
+          "payoff_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payoff Date"
+          },
+          "ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ready"
+          },
+          "invoice_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Id"
+          },
+          "delay_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delay Days"
+          },
+          "original_collection_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Collection Date"
+          },
+          "revised_collection_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revised Collection Date"
+          },
+          "non_credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "non_credit_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Non Credit Actions"
+          },
+          "missing_documents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Documents"
+          }
+        },
+        "type": "object",
+        "title": "ReviewSnapshot",
+        "description": "Compact comparison fields taken from the stored advisory revision."
+      },
       "RevisionOut": {
         "properties": {
           "revision_id": {
@@ -6701,6 +8776,9 @@
           "created_at": {
             "type": "string",
             "title": "Created At"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ReviewSnapshot"
           }
         },
         "type": "object",
@@ -6754,6 +8832,37 @@
         ],
         "title": "RuleViolation",
         "description": "Single Appendix A rule failure with traceable evidence."
+      },
+      "SavedScenario": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "inputs": {
+            "$ref": "#/components/schemas/StressTestRequest"
+          },
+          "result": {
+            "$ref": "#/components/schemas/StressTestResponse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "created_at",
+          "actor",
+          "inputs",
+          "result"
+        ],
+        "title": "SavedScenario"
       },
       "ScenarioClarification": {
         "properties": {
@@ -6969,6 +9078,61 @@
         ],
         "title": "ScenarioTraceOut",
         "description": "Persisted trace of an AI advisory / stress-scenario attempt (PII-masked)."
+      },
+      "ScoreComponent": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "enum": [
+              "coverage",
+              "cost",
+              "speed",
+              "tenor"
+            ],
+            "title": "Metric"
+          },
+          "weight_percent": {
+            "type": "integer",
+            "title": "Weight Percent"
+          },
+          "points": {
+            "type": "number",
+            "title": "Points"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric",
+          "weight_percent",
+          "points"
+        ],
+        "title": "ScoreComponent"
+      },
+      "ScoreEvidence": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/ScoreComponent"
+            },
+            "type": "array",
+            "title": "Components"
+          },
+          "tenor_penalty_points": {
+            "type": "integer",
+            "title": "Tenor Penalty Points",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "components"
+        ],
+        "title": "ScoreEvidence"
       },
       "ScreeningCounts": {
         "properties": {
@@ -7793,6 +9957,146 @@
         "title": "WeeklyBalance",
         "description": "Computed Reference Cash Position B(k) for a single forecast week."
       },
+      "WorkspaceAlert": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id"
+          },
+          "sme_id": {
+            "type": "string",
+            "title": "Sme Id"
+          },
+          "simulated": {
+            "type": "boolean",
+            "const": true,
+            "title": "Simulated",
+            "default": true
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "event": {
+            "$ref": "#/components/schemas/MonitoringEvent"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Severity"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation"
+          },
+          "baseline_session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Session"
+          },
+          "baseline_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Revision"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "funding_delta_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Delta Vnd"
+          },
+          "cost_delta_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Delta Vnd"
+          },
+          "resolved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "sme_id",
+          "created_at",
+          "actor",
+          "event",
+          "severity",
+          "explanation"
+        ],
+        "title": "WorkspaceAlert"
+      },
       "ErrorResponse": {
         "title": "ErrorResponse",
         "type": "object",
@@ -7859,6 +10163,13 @@
           "required_scope": "core_banking"
         }
       }
+    },
+    "securitySchemes": {
+      "WorkspaceSession": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Bắt buộc trong H4B_AUTH_MODE=required. Sandbox cho phép truy cập mô phỏng."
+      }
     }
   },
   "tags": [
@@ -7897,6 +10208,14 @@
     {
       "name": "review",
       "description": "RM review/approve/publish (BR-10)"
+    },
+    {
+      "name": "workspace access",
+      "description": "Đăng nhập, vai trò và phân công SME"
+    },
+    {
+      "name": "workspace",
+      "description": "Danh mục, kịch bản, cảnh báo và bàn giao"
     }
   ]
 }

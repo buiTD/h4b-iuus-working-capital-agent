@@ -104,6 +104,22 @@ button.workspace-brand:focus-visible { outline: 2px solid #a4eacb; outline-offse
   white-space: nowrap;
 }
 .workspace-navigation { display: grid; gap: 4px; }
+.workspace-nav-group { display: grid; gap: 4px; margin-bottom: 8px; }
+.portfolio-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
+.workspace-form { display: flex; align-items: end; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; }
+.workspace-form.stacked, .sign-in-card { display: grid; align-items: stretch; gap: 16px; }
+.workspace-form label:not(.inline-check), .sign-in-card label { display: grid; gap: 7px; }
+.inline-check { display: flex; align-items: center; gap: 9px; }
+.inline-check input, .table input[type="checkbox"] { width: 1rem; min-height: 1rem; }
+.workspace-alert { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.workspace-alert h3 { margin-top: 9px; }
+.workspace-alert p { margin: 4px 0; }
+.sign-in-shell { min-height: 100dvh; padding: 24px; display: grid; place-items: center; }
+.sign-in-card { width: min(100%, 430px); padding: 26px; }
+.sign-in-card h1, .sign-in-card p { margin: 0; }
+.single-workspace { max-width: 1050px; margin: 0 auto; padding: 24px; }
+.evidence-trigger { margin-top: 6px; }
+.evidence-stack { display: grid; gap: 12px; }
 .nav-caption {
   margin: 0 0 8px 10px;
   color: #9dbfb1;

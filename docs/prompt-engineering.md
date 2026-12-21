@@ -20,7 +20,7 @@ Tài liệu mô tả cấu hình LLM, kiểm soát dữ liệu, trace và cơ ch
   dùng `DEEPSEEK_API_KEY` tại `https://api.deepseek.com/chat/completions`, mặc định model `deepseek-flash`.
 - `LLM_ROUTER_MODEL` hoặc `LLM_MODEL` chọn model phân loại. `LLM_TIMEOUT_SECONDS` có mặc định và giới hạn
   trên 10 giây cho toàn bộ lượt gọi. Chat Completions dùng `temperature=0` và JSON object.
-- DeepSeek tắt thinking, yêu cầu tối đa 256 token đầu ra, giới hạn prompt 12.000 byte UTF-8 và đặt trước
+- DeepSeek tắt thinking, yêu cầu tối đa 384 token đầu ra, giới hạn prompt 12.000 byte UTF-8 và đặt trước
   mỗi lượt trong ngân sách 12 lượt trên 60 giây, 60 lượt trên 24 giờ của một SQLite dùng chung.
   Luồng stress-test có cấu trúc gọi engine trực tiếp. [Cấu hình và chi phí demo](stress-test-provider.md)
 - Phân loại ngoại lệ (đều kế thừa `ValueError` để giữ tương thích caller):
@@ -221,3 +221,9 @@ Cài `pip install -e ".[telemetry]"`, kích hoạt môi trường Python của d
 Cài `pip install -e ".[mcp]"`, cấu hình đúng `H4B_DATA_DB` và `H4B_APP_DB` của web rồi mở phiên stdio qua lệnh `python -m app.llm.mcp_server --sme-id SME0009`. Chọn đúng một hồ sơ khi khởi động và ghi nhận consent trong web cho hồ sơ đó.
 
 Client có thể gọi `analyze_case`, `diagnose_case`, `simulate_invoice_delay` và `lookup_policy`. Các công cụ xử lý hồ sơ gắn với mã SME đã chọn và chịu kiểm tra ba phạm vi consent mỗi lần chạy. Tool tra cứu quy tắc đọc kho tài liệu cố định. Duyệt và xuất bản tư vấn vẫn thuộc luồng RM Review trên web.
+
+## 11. Bàn giao hồ sơ
+
+Máy chủ lấy dữ kiện tài chính từ engine, bản tư vấn chốt từ audit, việc cần làm từ chứng từ và cảnh báo mô phỏng. Khi cấu hình LLM, request chỉ chứa mode, chỉ số vị trí và loại nguồn. Kết quả phải là một hoán vị đủ các vị trí ở dạng JSON `{"order":[...]}`. Nếu model chậm, vượt hạn mức, thiếu cấu hình hoặc trả sai, app dùng thứ tự theo quy tắc.
+
+Mỗi dòng hiển thị dùng nguyên văn dữ kiện do máy chủ tạo và đi kèm tham chiếu tới màn hình nguồn. Lượt dùng model ghi trace và số liệu token khi có. Giới hạn DeepSeek dùng chung với Stress-test khi hai tính năng chạy cùng cơ sở dữ liệu ứng dụng.

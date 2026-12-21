@@ -85,6 +85,7 @@ class ModelUsage(BaseModel):
     prompt_bytes: int
     input_tokens: int | None = None
     output_tokens: int | None = None
+    output_limit_tokens: int | None = None
     cached_input_tokens: int | None = None
     candidate_count: int = 0
     policy_excerpt_count: int = 0

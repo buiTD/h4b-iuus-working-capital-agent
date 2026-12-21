@@ -12,9 +12,11 @@ from typing import Any
 
 import httpx
 from opentelemetry import trace
+from psycopg import Error as PostgresError
 
 from app.llm.budget import reserve_attempt
 from app.llm.models import ModelUsage
+from app.runtime_db import application_database_location
 
 logger = logging.getLogger("h4b_wc_agent.llm")
 
@@ -25,7 +27,7 @@ DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 # Legacy alias deepseek-v4-flash is routed to the same model.
 # See api-docs.deepseek.com/quick_start/pricing.
 DEEPSEEK_MODEL = "deepseek-flash"
-DEEPSEEK_MAX_OUTPUT_TOKENS = 256
+DEEPSEEK_MAX_OUTPUT_TOKENS = 384
 DEEPSEEK_MAX_PROMPT_BYTES = 12000
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
@@ -177,11 +179,11 @@ class LLMClient:
             raise LLMCapacityError("input_limit")
         try:
             allowed = reserve_attempt(
-                os.environ.get("H4B_APP_DB", "h4b_app.sqlite"),
+                application_database_location(),
                 per_minute=_budget_setting("LLM_DEEPSEEK_RPM", 12),
                 per_day=_budget_setting("LLM_DEEPSEEK_DAILY_CALLS", 60),
             )
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, PostgresError) as exc:
             raise LLMCapacityError("budget_unavailable") from exc
         if not allowed:
             raise LLMCapacityError("local_quota")
@@ -190,10 +192,15 @@ class LLMClient:
         async with asyncio.timeout(self._timeout):
             prompt_bytes = len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
             if self._provider == "deepseek":
-                self._reserve_deepseek(prompt_bytes)
+                await asyncio.to_thread(self._reserve_deepseek, prompt_bytes)
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 self.last_usage = ModelUsage(
-                    provider=self._provider, model=self._model, prompt_bytes=prompt_bytes
+                    provider=self._provider,
+                    model=self._model,
+                    prompt_bytes=prompt_bytes,
+                    output_limit_tokens=(
+                        DEEPSEEK_MAX_OUTPUT_TOKENS if self._provider == "deepseek" else None
+                    ),
                 )
                 trace.get_current_span().set_attribute("iuus.llm.prompt_bytes", prompt_bytes)
                 if self._provider == "anthropic":

@@ -3,6 +3,7 @@ import { api, fmtDate, CashflowForecast } from "../api";
 import { ArrowRight, CircleHelp, TrendingUp, Wallet, TriangleAlert, CalendarDays } from "lucide-react";
 import CashflowChart from "../components/CashflowChart";
 import DecisionBanner from "../components/DecisionBanner";
+import { ForecastEvidence } from "../components/FinancialEvidence";
 import {
   EmptyState,
   ErrorNotice,
@@ -113,6 +114,7 @@ export default function Forecast({ smeId, consented, onGoConsent, onDiagnosis, o
               <button type="button" className="btn-secondary" onClick={onDiagnosis}>Xem lại nguyên nhân <ArrowRight size={16} /></button>
             </div>
           )}
+          <ForecastEvidence flow={flow} />
           <details className="details card">
             <summary>Bảng số liệu theo tuần</summary>
             <div className="table-wrap">

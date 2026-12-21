@@ -65,8 +65,8 @@ _CONSENT_HEADER = {
     "in": "header",
     "required": False,
     "description": (
-        "consent_token nhận từ POST /api/v1/consent. Bắt buộc khi deploy serverless "
-        "(H4B_CONSENT_MODE=token); có thể ghép nhiều token, phân tách bằng dấu phẩy (tối đa 8)."
+        "consent_token từ POST /api/v1/consent. Dùng cho sandbox serverless ở token mode. "
+        "Có thể ghép nhiều token (tối đa 8). Chế độ phân quyền / PostgreSQL đọc consent trong DB."
     ),
     "schema": {"type": "string"},
 }
@@ -75,8 +75,8 @@ _REVIEW_HEADER = {
     "in": "header",
     "required": False,
     "description": (
-        "state_token của phiên review (trả trong mọi ReviewSessionOut). Cho phép instance "
-        "khác dựng lại phiên; token cũ hơn bản trên máy chủ bị bỏ qua. Tối đa 5 token."
+        "state_token của phiên review trong sandbox SQLite. Cho phép instance khác dựng lại "
+        "phiên, bỏ qua token cũ hơn bản trên máy chủ. Tối đa 5 token."
     ),
     "schema": {"type": "string"},
 }
@@ -133,18 +133,43 @@ def install_openapi(app: FastAPI) -> None:
                 {"name": "stress", "description": "Stress-test nguồn trả nợ (§8.4)"},
                 {"name": "advisory", "description": "Trợ lý AI điều phối kịch bản"},
                 {"name": "review", "description": "RM review/approve/publish (BR-10)"},
+                {"name": "workspace access", "description": "Đăng nhập, vai trò và phân công SME"},
+                {"name": "workspace", "description": "Danh mục, kịch bản, cảnh báo và bàn giao"},
             ],
         )
         schema.setdefault("components", {}).setdefault("schemas", {})["ErrorResponse"] = (
             ERROR_SCHEMA
         )
+        schema["components"]["securitySchemes"] = {
+            "WorkspaceSession": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": (
+                    "Bắt buộc trong H4B_AUTH_MODE=required. Sandbox cho phép truy cập mô phỏng."
+                ),
+            }
+        }
         for path, operations in schema.get("paths", {}).items():
             if not path.startswith("/api/v1/"):
                 continue
-            for operation in operations.values():
+            for method, operation in operations.items():
                 operation.setdefault("responses", {}).update(_responses_for(path))
                 params = operation.setdefault("parameters", [])
-                if path != "/api/v1/advisory/status" and path != "/api/v1/consent":
+                if (
+                    path not in {"/api/v1/auth/config", "/api/v1/auth/session"}
+                    or method == "delete"
+                ):
+                    operation["security"] = [{"WorkspaceSession": []}, {}]
+                    operation["responses"]["401"] = {
+                        "description": (
+                            "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+                        )
+                    }
+                if (
+                    "{sme_id}" in path
+                    or path.startswith("/api/v1/review")
+                    or path.endswith("/portfolio")
+                ):
                     params.append(dict(_CONSENT_HEADER))
                 if path.startswith("/api/v1/review"):
                     params.append(dict(_REVIEW_HEADER))

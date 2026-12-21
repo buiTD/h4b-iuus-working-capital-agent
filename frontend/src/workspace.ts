@@ -6,7 +6,8 @@ export const DEMO_PROFILES = [
   { id: "SME1339", name: "Trả lương gấp", initials: "TL", scope: "VPBank", type: "Hộ kinh doanh", context: "Kỳ trả lương đến trước khi thu được nợ.", color: "mint" },
 ] as const;
 
-export type WorkspaceTab = "dashboard" | "diagnosis" | "forecast" | "options" | "stress" | "review";
+export type WorkspaceTab = "portfolio" | "alerts" | "dashboard" | "diagnosis" | "forecast" |
+  "options" | "stress" | "review" | "history" | "handover";
 
 /** Tài khoản RM đang đăng nhập (mô phỏng — thay bằng phiên đăng nhập thật khi có). */
 export const RM_ACCOUNT = {

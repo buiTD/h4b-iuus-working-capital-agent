@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from functools import partial
 from pathlib import Path
@@ -112,39 +113,87 @@ def test_provider_uses_stable_prefix_and_records_cache_usage(
 
 
 def test_local_mcp_checks_consent_on_each_call(synthetic_db_path: Path, tmp_path: Path) -> None:
-    sdk = pytest.importorskip("mcp")
-    from mcp.client.stdio import stdio_client
+    types = pytest.importorskip("mcp.types")
 
     _seed_full_26_weeks(synthetic_db_path)
     state_path = tmp_path / "mcp-state.sqlite"
     store = ConsentStore(state_path)
-    params = sdk.StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "app.llm.mcp_server", "--sme-id", "SME_TRADING"],
-        env={"H4B_DATA_DB": str(synthetic_db_path), "H4B_APP_DB": str(state_path)},
-    )
 
     async def verify() -> None:
-        async with stdio_client(params) as (reader, writer):
-            async with sdk.ClientSession(reader, writer) as session:
-                await session.initialize()
-                listing = await session.list_tools()
-                assert {tool.name for tool in listing.tools} == {
-                    "analyze_case",
-                    "diagnose_case",
-                    "simulate_invoice_delay",
-                    "lookup_policy",
-                }
-                assert all(tool.annotations.readOnlyHint for tool in listing.tools)
-                assert (await session.call_tool("analyze_case", {})).isError
-                store.record_consent("SME_TRADING")
-                result = await session.call_tool(
-                    "simulate_invoice_delay", {"invoice_id": "AR-T-1", "delay_days": 7}
-                )
-                assert not result.isError
-                assert result.structuredContent["scenario"]["delay_days"] == 7
-                store.revoke_all("SME_TRADING")
-                assert (await session.call_tool("analyze_case", {})).isError
-                assert not (await session.call_tool("lookup_policy", {"query": "consent"})).isError
+        env = {
+            **os.environ,
+            "H4B_DATA_DB": str(synthetic_db_path),
+            "H4B_APP_DB": str(state_path),
+            "H4B_APP_DATABASE_URL": "",
+            "H4B_AUTH_MODE": "sandbox",
+            "H4B_CONSENT_MODE": "store",
+        }
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "app.llm.mcp_server",
+            "--sme-id",
+            "SME_TRADING",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            env=env,
+            limit=2**20,
+        )
+        reader, writer = process.stdout, process.stdin
+        assert reader is not None and writer is not None
+        sequence = 0
 
-    asyncio.run(asyncio.wait_for(verify(), timeout=20))
+        async def message(method: str, params: dict, notification: bool = False) -> dict:
+            # Exercise the real stdio protocol with deterministic shutdown on Windows.
+            nonlocal sequence
+            request = {"jsonrpc": "2.0", "method": method, "params": params}
+            if not notification:
+                sequence += 1
+                request["id"] = sequence
+            writer.write((json.dumps(request) + "\n").encode())
+            await writer.drain()
+            if notification:
+                return {}
+            response = json.loads(await reader.readline())
+            assert response["id"] == sequence and "error" not in response, response
+            return response["result"]
+
+        async def call(name: str, arguments: dict | None = None):
+            out = await message("tools/call", {"name": name, "arguments": arguments or {}})
+            return types.CallToolResult.model_validate(out)
+
+        try:
+            await message(
+                "initialize",
+                {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "workspace-test", "version": "1.0"},
+                },
+            )
+            await message("notifications/initialized", {}, notification=True)
+            listing = types.ListToolsResult.model_validate(await message("tools/list", {}))
+            assert {tool.name for tool in listing.tools} == {
+                "analyze_case",
+                "diagnose_case",
+                "simulate_invoice_delay",
+                "lookup_policy",
+            }
+            assert all(tool.annotations.readOnlyHint for tool in listing.tools)
+            assert (await call("analyze_case")).isError
+            store.record_consent("SME_TRADING")
+            result = await call("simulate_invoice_delay", {"invoice_id": "AR-T-1", "delay_days": 7})
+            assert not result.isError
+            assert result.structuredContent["scenario"]["delay_days"] == 7
+            store.revoke_all("SME_TRADING")
+            assert (await call("analyze_case")).isError
+            assert not (await call("lookup_policy", {"query": "consent"})).isError
+        finally:
+            writer.close()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=3)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+
+    asyncio.run(asyncio.wait_for(verify(), timeout=30))

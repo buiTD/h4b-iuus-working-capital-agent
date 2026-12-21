@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from app.llm.guardrails import contains_banned_phrase
-from app.review.models import AuditEntry, ReviewSessionOut, RevisionOut
+from app.review.models import AuditEntry, ReviewSessionOut, ReviewSnapshot, RevisionOut
+from app.runtime_db import connect, shared_database
 from app.security.consent import CrossCustomerAccessError
 from app.security.pii import redact_text_for_log
 from app.security.state_token import InvalidStateToken, sign_state, verify_state
@@ -22,6 +23,55 @@ REVIEW_STATE_KIND = "review"
 MAX_REVIEW_STATE_TOKENS = 5
 
 AnalysisBuilder = Callable[[str, dict[str, Any] | None], dict[str, Any]]
+
+
+def _revision_out(row: sqlite3.Row) -> RevisionOut:
+    payload = json.loads(str(row["payload"]))
+    analysis = payload.get("analysis") or {}
+    forecast = analysis.get("forecast") or {}
+    overrides = payload.get("overrides") or {}
+    original = analysis.get("top_option") or {}
+    product_id = overrides.get("ma_san_pham") or original.get("ma_san_pham")
+    option = original
+    if product_id != original.get("ma_san_pham"):
+        option = next(
+            (
+                item
+                for item in analysis.get("ranked_options", [])
+                if item.get("ma_san_pham") == product_id
+            ),
+            {},
+        )
+    amount = overrides.get("amount_vnd", option.get("amount_vnd"))
+    amount_changed = amount != option.get("amount_vnd")
+    scenario = analysis.get("scenario") or {}
+    assumptions = payload.get("scenario") or {}
+    return RevisionOut(
+        revision_id=str(row["revision_id"]),
+        revision_no=int(row["revision_no"]),
+        note=str(row["note"]),
+        overrides=overrides,
+        created_by=str(row["created_by"]),
+        created_at=str(row["created_at"]),
+        snapshot=ReviewSnapshot(
+            decision=analysis.get("decision"),
+            funding_need_vnd=forecast.get("funding_need_26w_vnd"),
+            safety_buffer_vnd=forecast.get("safety_buffer_vnd"),
+            product_id=product_id,
+            amount_vnd=amount,
+            estimated_cost_vnd=None if amount_changed else option.get("estimated_cost_vnd"),
+            payoff_date=None if amount_changed else option.get("payoff_date"),
+            ready=None if amount_changed else option.get("ready"),
+            invoice_id=scenario.get("invoice_id") or assumptions.get("invoice_id"),
+            delay_days=scenario.get("delay_days") or assumptions.get("delay_days"),
+            original_collection_date=scenario.get("original_date"),
+            revised_collection_date=scenario.get("revised_date"),
+            non_credit=assumptions.get("non_credit"),
+            non_credit_actions=analysis.get("non_credit_actions") or [],
+            missing_documents=analysis.get("missing_credit_docs") or [],
+        ),
+    )
+
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS review_sessions (
@@ -113,23 +163,23 @@ class ReviewStore:
 
     def __init__(self, db_path: Path | str) -> None:
         self._db_path = str(db_path)
+        self.shared = shared_database(self._db_path)
         conn = self._connect()
         try:
             conn.executescript(SCHEMA_SQL)
-            cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(review_sessions)").fetchall()
-            }
-            if "approved_revision" not in cols:
-                conn.execute("ALTER TABLE review_sessions ADD COLUMN approved_revision INTEGER")
+            if not self.shared:
+                cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(review_sessions)").fetchall()
+                }
+                if "approved_revision" not in cols:
+                    conn.execute("ALTER TABLE review_sessions ADD COLUMN approved_revision INTEGER")
             conn.commit()
         finally:
             conn.close()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        return conn
+        return connect(self._db_path, named_rows=True)
 
     def create_session(
         self,
@@ -185,10 +235,28 @@ class ReviewStore:
             conn.close()
         return [self.get_session(str(r["session_id"])) for r in rows]
 
+    def has_pending_review(self, sme_id: str) -> bool:
+        conn = self._connect()
+        try:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM review_sessions "
+                    "WHERE sme_id = ? AND status = 'in_review' LIMIT 1",
+                    (sme_id,),
+                ).fetchone()
+                is not None
+            )
+        finally:
+            conn.close()
+
     def get_session(self, session_id: str, expected_sme_id: str | None = None) -> ReviewSessionOut:
         """Load a session with all revisions and its audit trail."""
         conn = self._connect()
         try:
+            if self.shared:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            else:
+                conn.execute("BEGIN")
             row = conn.execute(
                 "SELECT * FROM review_sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
@@ -202,14 +270,7 @@ class ReviewStore:
                 raise CrossCustomerAccessError(session_id, expected_sme_id.strip(), actual_sme)
 
             revisions = [
-                RevisionOut(
-                    revision_id=str(r["revision_id"]),
-                    revision_no=int(r["revision_no"]),
-                    note=str(r["note"]),
-                    overrides=json.loads(str(r["payload"])).get("overrides", {}),
-                    created_by=str(r["created_by"]),
-                    created_at=str(r["created_at"]),
-                )
+                _revision_out(r)
                 for r in conn.execute(
                     "SELECT * FROM review_revisions WHERE session_id = ? ORDER BY revision_no",
                     (session_id,),
@@ -251,7 +312,11 @@ class ReviewStore:
                 revisions=revisions,
                 audit_trail=audit,
                 current_payload=payload,
-                state_token=self._sign_state(conn, row),
+                state_token=(
+                    None
+                    if self.shared or os.getenv("H4B_AUTH_MODE", "sandbox") != "sandbox"
+                    else self._sign_state(conn, row)
+                ),
             )
         finally:
             conn.close()
@@ -466,6 +531,7 @@ class ReviewStore:
             published_revision = session.published_revision
             audit_reason = clean_reason
 
+            new_revision = None
             if action == "approve":
                 approved_revision = revision_no
                 if missing_documents:
@@ -492,17 +558,14 @@ class ReviewStore:
                     base_payload["overrides"] = dict(session.current_payload.get("overrides") or {})
                     rev_note = clean_reason or clean_note
 
-                conn.execute(
-                    "INSERT INTO review_revisions VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        f"RV-{uuid.uuid4().hex[:10]}",
-                        session_id,
-                        revision_no,
-                        json.dumps(base_payload, ensure_ascii=False),
-                        rev_note,
-                        clean_actor,
-                        _now(),
-                    ),
+                new_revision = (
+                    f"RV-{uuid.uuid4().hex[:10]}",
+                    session_id,
+                    revision_no,
+                    json.dumps(base_payload, ensure_ascii=False),
+                    rev_note,
+                    clean_actor,
+                    _now(),
                 )
 
             updated = conn.execute(
@@ -521,6 +584,10 @@ class ReviewStore:
             )
             if updated.rowcount != 1:
                 raise ReviewWorkflowError("Phiên đã thay đổi. Vui lòng tải lại và thử lại.")
+            if new_revision is not None:
+                conn.execute(
+                    "INSERT INTO review_revisions VALUES (?, ?, ?, ?, ?, ?, ?)", new_revision
+                )
             self._log(conn, session_id, revision_no, clean_actor, action, audit_reason)
             conn.commit()
         finally:
@@ -547,6 +614,7 @@ class ReviewStore:
         expected_sme_id: str | None = None,
         *,
         published: bool = False,
+        revision_no: int | None = None,
     ) -> tuple[ReviewSessionOut, str, int, str, dict[str, Any]]:
         """Return the approved/published revision strictly; block unapproved revisions.
 
@@ -554,12 +622,15 @@ class ReviewStore:
         even if the RM has since opened a new draft revision.
         """
         session = self.get_session(session_id, expected_sme_id=expected_sme_id)
-        if published:
-            if session.published_revision is None:
+        if published or revision_no is not None:
+            target_revision = revision_no if revision_no is not None else session.published_revision
+            if target_revision is None or not any(
+                entry.action == "publish" and entry.revision_no == target_revision
+                for entry in session.audit_trail
+            ):
                 raise ReviewWorkflowError(
-                    "Phiên này chưa gửi bản tư vấn nào cho khách hàng.", reason_code="NOT_PUBLISHED"
+                    "Phiên bản này chưa được chốt để chia sẻ.", reason_code="NOT_PUBLISHED"
                 )
-            target_revision = session.published_revision
         else:
             if session.status not in {"approved", "published"}:
                 raise ReviewWorkflowError(

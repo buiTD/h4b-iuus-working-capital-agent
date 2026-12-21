@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, ArrowLeft, ArrowRight, Building2, ChartNoAxesCombined, Check, ChevronRight,
-  ClipboardCheck, Columns3, FileSearch, LockKeyhole, PanelLeftClose,
+  Activity, ArrowLeft, ArrowRight, Bell, Building2, ChartNoAxesCombined, Check, ChevronRight,
+  ClipboardCheck, Columns3, FileSearch, History as HistoryIcon, LayoutGrid, LockKeyhole, PanelLeftClose,
   ShieldCheck, Sparkles,
 } from "lucide-react";
-import { Analysis, api, CONSENT_REQUIRED_EVENT, DISCLAIMER, NonCreditPlan, OptimizeResponse, setActiveCase, StressResult } from "./api";
+import { Analysis, api, ApiError, CONSENT_REQUIRED_EVENT, DISCLAIMER, forgetConsent, NonCreditPlan, OptimizeResponse,
+  ReviewSnapshot, setActiveCase, SIGN_IN_REQUIRED_EVENT, StressResult, WorkspaceIdentity } from "./api";
 import { ErrorNotice, Notice, Spinner } from "./components/ui";
 import Copilot from "./components/Copilot";
 import Drawer from "./components/Drawer";
@@ -14,6 +15,11 @@ import Diagnosis from "./screens/Diagnosis";
 import Options from "./screens/Options";
 import StressTest from "./screens/StressTest";
 import Review from "./screens/Review";
+import Portfolio from "./screens/Portfolio";
+import WorkspaceLogin from "./screens/WorkspaceLogin";
+import History from "./screens/History";
+import Alerts from "./screens/Alerts";
+import CaseHandover from "./screens/CaseHandover";
 import { SCOPE } from "./labels";
 import { DEMO_PROFILES, RM_ACCOUNT, WorkspaceTab } from "./workspace";
 
@@ -25,26 +31,69 @@ const TABS = [
   { id: "stress", label: "Stress-test", icon: Activity },
   { id: "review", label: "RM duyệt", icon: ClipboardCheck },
 ] as const;
+const OVERVIEW = [
+  { id: "portfolio", label: "Danh mục doanh nghiệp", icon: LayoutGrid },
+  { id: "alerts", label: "Cảnh báo thay đổi", icon: Bell },
+] as const;
+const MANAGEMENT = [
+  { id: "history", label: "Lịch sử tư vấn", icon: HistoryIcon },
+  { id: "handover", label: "Bàn giao hồ sơ", icon: ClipboardCheck },
+] as const;
+const NAVIGATION = [...OVERVIEW, ...TABS, ...MANAGEMENT];
 
-type SavedScenario = StressResult["scenario"];
+type SavedScenario = Pick<StressResult["scenario"], "invoice_id" | "delay_days">;
 
-function readWorkspace() {
+function readWorkspace(identity: WorkspaceIdentity) {
   const saved = window.history.state?.h4bWorkspace;
-  const validTab = TABS.find(({ id }) => id === saved?.tab)?.id;
+  const resumeCase = saved?.identity === identity.username && typeof saved?.smeId === "string"
+    && /^SME[0-9A-Z_]+$/.test(saved.smeId) && (identity.role === "sandbox" || identity.cases.includes(saved.smeId));
+  const validTab = resumeCase ? NAVIGATION.find(({ id }) => id === saved?.tab)?.id : undefined;
   const scenario = saved?.reviewScenario;
   return {
-    smeId: typeof saved?.smeId === "string" && /^SME[0-9A-Z_]+$/.test(saved.smeId) ? saved.smeId : "SME0009",
-    tab: validTab ?? "dashboard" as WorkspaceTab,
+    smeId: resumeCase ? saved.smeId as string : identity.cases[0] ?? "",
+    tab: validTab ?? "portfolio" as WorkspaceTab,
     // Survive a page reload: the stress scenario sent to review and the open review session.
-    reviewScenario: scenario && typeof scenario.invoice_id === "string" && Number.isInteger(scenario.delay_days)
+    reviewScenario: resumeCase && scenario && typeof scenario.invoice_id === "string" && Number.isInteger(scenario.delay_days)
       ? scenario as SavedScenario : null,
-    sessionId: typeof saved?.sessionId === "string" && /^RS-[0-9a-f]+$/.test(saved.sessionId) ? saved.sessionId as string : null,
-    fundingPlan: Array.isArray(saved?.fundingPlan?.levers) ? saved.fundingPlan as NonCreditPlan : null,
+    sessionId: resumeCase && typeof saved?.sessionId === "string" && /^RS-[0-9a-f]+$/.test(saved.sessionId) ? saved.sessionId as string : null,
+    fundingPlan: resumeCase && Array.isArray(saved?.fundingPlan?.levers) ? saved.fundingPlan as NonCreditPlan : null,
   };
 }
 
 export default function App() {
-  const [restoredWorkspace] = useState(readWorkspace);
+  const [identity, setIdentity] = useState<WorkspaceIdentity | null>(null);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    const signedOut = () => { if (mounted) setIdentity(null); };
+    window.addEventListener(SIGN_IN_REQUIRED_EVENT, signedOut);
+    void api.identity().then((value) => { if (mounted) setIdentity(value); })
+      .catch((failure: unknown) => {
+        if (mounted && !(failure instanceof ApiError && failure.status === 401)) setError(failure);
+      }).finally(() => { if (mounted) setReady(true); });
+    return () => { mounted = false; window.removeEventListener(SIGN_IN_REQUIRED_EVENT, signedOut); };
+  }, [retry]);
+  const logout = () => {
+    void api.logout().then(() => { setIdentity(null); setError(null); }).catch(setError);
+  };
+  if (error !== null) return <main className="sign-in-shell"><div className="card sign-in-card">
+    <ErrorNotice error={error} /><button type="button" onClick={() => { setError(null); setReady(false); setRetry((value) => value + 1); }}>Thử lại</button>
+  </div></main>;
+  if (!ready) return <main className="sign-in-shell"><Spinner label="Đang mở IuuS…" /></main>;
+  if (!identity) return <WorkspaceLogin onSignIn={setIdentity} />;
+  if (identity.role === "admin" || (identity.role !== "sandbox" && !identity.cases.length)) {
+    return <main className="single-workspace">
+      {identity.role !== "admin" && <button type="button" className="btn-secondary" onClick={logout}>Đăng xuất</button>}
+      <Portfolio identity={identity} onOpen={() => undefined} onLogout={logout} />
+    </main>;
+  }
+  return <AdvisoryWorkspace key={identity.username} identity={identity} onLogout={logout} />;
+}
+
+function AdvisoryWorkspace({ identity, onLogout }: { identity: WorkspaceIdentity; onLogout: () => void }) {
+  const [restoredWorkspace] = useState(() => readWorkspace(identity));
   const [tab, setTab] = useState<WorkspaceTab>(restoredWorkspace.tab);
   const [visited, setVisited] = useState<Set<WorkspaceTab>>(new Set(["dashboard", restoredWorkspace.tab]));
   const [completed, setCompleted] = useState<Set<WorkspaceTab>>(new Set());
@@ -64,6 +113,9 @@ export default function App() {
   const [reviewDirty, setReviewDirty] = useState(false);
   const [pendingProfile, setPendingProfile] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(restoredWorkspace.sessionId);
+  const [reviewKey, setReviewKey] = useState(0);
+  const [alertTarget, setAlertTarget] = useState<string | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [nonCreditContext, setNonCreditContext] = useState<OptimizeResponse | null>(null);
   const [fundingPlan, setFundingPlan] = useState<NonCreditPlan | null>(restoredWorkspace.fundingPlan);
@@ -71,7 +123,7 @@ export default function App() {
   const [copilotResult, setCopilotResult] = useState<StressResult | null>(null);
   const [viewedScenario, setViewedScenario] = useState<StressResult | null>(null);
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
-  const [reviewScenario, setReviewScenario] = useState<StressResult["scenario"] | null>(restoredWorkspace.reviewScenario);
+  const [reviewScenario, setReviewScenario] = useState<SavedScenario | null>(restoredWorkspace.reviewScenario);
   const smeRef = useRef(smeId);
   const consentedRef = useRef(consented);
   consentedRef.current = consented;
@@ -82,9 +134,12 @@ export default function App() {
     : analysis?.pham_vi_tu_van === "thi_truong" ? "Market" : profile?.scope;
   const tabIndex = TABS.findIndex((item) => item.id === tab);
   const showCopilot = tab === "stress" && copilotOpen;
+  const canDraft = identity.role !== "reviewer";
+  const signedIn = identity.role !== "sandbox";
+  const accountName = signedIn ? identity.username : RM_ACCOUNT.name;
 
   useEffect(() => {
-    window.history.replaceState({ ...window.history.state, h4bWorkspace: { smeId, tab, reviewScenario, sessionId, fundingPlan } }, "");
+    window.history.replaceState({ ...window.history.state, h4bWorkspace: { identity: identity.username, smeId, tab, reviewScenario, sessionId, fundingPlan } }, "");
   }, [smeId, tab, reviewScenario, sessionId, fundingPlan]);
 
   useEffect(() => {
@@ -98,7 +153,8 @@ export default function App() {
       const granted = Object.keys(SCOPE).every((required) => scopes.has(required));
       setConsented(granted);
       setRevoked(!granted && status.any_revoked);
-      if (!granted && smeId === restoredWorkspace.smeId && restoredWorkspace.tab !== "dashboard" && version === 0) {
+      if (!granted && smeId === restoredWorkspace.smeId
+        && !["dashboard", "portfolio"].includes(restoredWorkspace.tab) && version === 0 && canDraft) {
         setConsentLost(true);
         setConsentOpen(true);
       }
@@ -128,7 +184,7 @@ export default function App() {
       setCopilotResult(null);
       setManualDraft(null);
       setConsentLost(true);
-      setConsentOpen(true);
+      if (canDraft) setConsentOpen(true);
     };
     window.addEventListener(CONSENT_REQUIRED_EVENT, onConsentRequired);
     return () => window.removeEventListener(CONSENT_REQUIRED_EVENT, onConsentRequired);
@@ -153,7 +209,8 @@ export default function App() {
   };
 
   const goTo = (id: WorkspaceTab, authorized = consented) => {
-    if (id !== "dashboard" && !authorized) {
+    if (id !== "dashboard" && id !== "portfolio" && !authorized) {
+      if (!canDraft) { setTab("dashboard"); return; }
       setRequestedTab(id);
       setConsentOpen(true);
       return;
@@ -167,7 +224,7 @@ export default function App() {
 
   const openProfile = (next: string, discardDraft = false) => {
     const normalized = next.trim().toUpperCase();
-    if (!normalized || requestInFlight.current) return;
+    if (!normalized || requestInFlight.current || (signedIn && !identity.cases.includes(normalized))) return;
     if (normalized !== smeRef.current && reviewDirty && !discardDraft) {
       setPendingProfile(normalized);
       return;
@@ -193,11 +250,12 @@ export default function App() {
       setVisited(new Set(["dashboard"]));
       setTab("dashboard");
     }
-    setConsentOpen(true);
+    setTab("dashboard");
+    if (canDraft) setConsentOpen(true);
   };
 
   const grantConsent = async () => {
-    if (requestInFlight.current) return;
+    if (requestInFlight.current || !canDraft) return;
     requestInFlight.current = true;
     consentVersion.current += 1;
     setGranting(true);
@@ -228,6 +286,25 @@ export default function App() {
     }
   };
 
+  const clearCaseAccess = () => {
+    forgetConsent(smeId);
+    setConsentLost(false);
+    setRequestedTab(null);
+    setConsented(false);
+    setRevoked(true);
+    setCompleted(new Set());
+    setVisited(new Set(["dashboard"]));
+    setSessionId(null);
+    setAnalysis(null);
+    setNonCreditContext(null);
+    setFundingPlan(null);
+    setCopilotResult(null);
+    setViewedScenario(null);
+    setManualDraft(null);
+    setReviewScenario(null);
+    setReviewDirty(false);
+    setTab("dashboard");
+  };
   const revokeConsent = async () => {
     if (requestInFlight.current) return;
     requestInFlight.current = true;
@@ -236,22 +313,7 @@ export default function App() {
     setGrantError(null);
     try {
       await api.revokeCaseConsents(smeId);
-      setConsentLost(false);
-      setRequestedTab(null);
-      setConsented(false);
-      setRevoked(true);
-      setCompleted(new Set());
-      setVisited(new Set(["dashboard"]));
-      setSessionId(null);
-      setAnalysis(null);
-      setNonCreditContext(null);
-      setFundingPlan(null);
-      setCopilotResult(null);
-      setViewedScenario(null);
-      setManualDraft(null);
-      setReviewScenario(null);
-      setReviewDirty(false);
-      setTab("dashboard");
+      clearCaseAccess();
     } catch (error) {
       setGrantError(error);
     } finally {
@@ -279,6 +341,18 @@ export default function App() {
     if (!window.matchMedia("(min-width: 1281px)").matches) setCopilotOpen(false);
   };
 
+  const openHistorySession = (id: string, snapshot?: ReviewSnapshot) => {
+    if (reviewDirty) return;
+    setSessionId(id);
+    setFundingPlan(snapshot?.non_credit ?? null);
+    setFundingPlanVersion((version) => version + 1);
+    const invoice = snapshot?.invoice_id;
+    const days = snapshot?.delay_days;
+    setReviewScenario(invoice && days ? { invoice_id: invoice, delay_days: days } : null);
+    setReviewKey((value) => value + 1);
+    goTo("review");
+  };
+
   return (
     <div className={["enterprise-shell", collapsed && "sidebar-collapsed", showCopilot && "copilot-open"].filter(Boolean).join(" ")}>
       <aside className="workspace-sidebar">
@@ -294,12 +368,16 @@ export default function App() {
           )}
         </button>
         <nav id="workspace-navigation" className="workspace-navigation" aria-label="Các bước tư vấn">
-          <p className="sidebar-copy nav-caption">QUY TRÌNH TƯ VẤN</p>
-          {TABS.map(({ id, label, icon: Icon }) => {
-            const locked = id !== "dashboard" && !consented;
+          {[[ "TỔNG QUAN", OVERVIEW ], [ "QUY TRÌNH TƯ VẤN", TABS ], [ "QUẢN LÝ HỒ SƠ", MANAGEMENT ]].map(([caption, entries]) =>
+            typeof entries !== "string" && <div className="workspace-nav-group" key={String(caption)}>
+            <p className="sidebar-copy nav-caption">{String(caption)}</p>
+            {entries.map(({ id, label, icon: Icon }) => {
+            const locked = id !== "dashboard" && id !== "portfolio" && !consented;
             return (
               <button key={id} type="button" className={tab === id ? "workspace-link active" : "workspace-link"}
                 onClick={() => {
+                  if (id === "alerts") setAlertTarget(null);
+                  if (id === "history") setHistoryTarget(null);
                   goTo(id);
                   if (window.matchMedia("(max-width: 900px)").matches) setCollapsed(true);
                 }} aria-label={label} aria-current={tab === id ? "step" : undefined}
@@ -310,20 +388,21 @@ export default function App() {
                   : locked ? <LockKeyhole className="nav-state" size={13} aria-label="Cần xác nhận quyền truy cập" /> : null}
               </button>
             );
-          })}
+          })}</div>)}
         </nav>
         <div className="workspace-sidebar-bottom">
           <div className="sidebar-sandbox"><ShieldCheck size={18} /><span className="sidebar-copy">Môi trường mô phỏng</span></div>
-          <div className="sidebar-user" title={"RM đang phụ trách: " + RM_ACCOUNT.name}>
-            <span className="rm-avatar online">{RM_ACCOUNT.initials}</span>
-            <div className="sidebar-copy"><strong>{RM_ACCOUNT.name}</strong><span>RM · {RM_ACCOUNT.code}</span><span>{RM_ACCOUNT.unit}</span></div>
+          <div className="sidebar-user" title={accountName}>
+            <span className="rm-avatar online">{signedIn ? accountName.slice(0, 2).toUpperCase() : RM_ACCOUNT.initials}</span>
+            <div className="sidebar-copy"><strong>{accountName}</strong><span>{identity.role === "reviewer" ? "Người duyệt" : "RM"}</span></div>
           </div>
+          {signedIn && <button type="button" className="workspace-link" onClick={onLogout}>Đăng xuất</button>}
         </div>
       </aside>
 
       <header className="workspace-topbar">
-        <div className="workspace-breadcrumb" aria-label="Vị trí hiện tại"><span>Workspace</span><ChevronRight size={14} /><strong>{TABS[tabIndex].label}</strong></div>
-        <div className="workspace-context">
+        <div className="workspace-breadcrumb" aria-label="Vị trí hiện tại"><span>Workspace</span><ChevronRight size={14} /><strong>{NAVIGATION.find(({ id }) => id === tab)?.label}</strong></div>
+        {tab !== "portfolio" && <div className="workspace-context">
           {profile && <span className="top-meta top-profile-name">{profile.name}</span>}
           <span className="top-context-id">{smeId}</span>
           <span className="top-meta"><span className="scope-token">{scope ?? "Chưa xác minh"}</span></span>
@@ -332,16 +411,18 @@ export default function App() {
           {tab === "stress" && <button type="button" className="copilot-toggle" aria-expanded={showCopilot} aria-controls="workspace-copilot" onClick={() => setCopilotOpen(!copilotOpen)}>
             <Sparkles size={16} /><span>Trợ lý Stress-test</span>
           </button>}
-          <span className="top-rm" title="RM phụ trách hồ sơ — được ghi vào audit trail">
-            <span className="rm-avatar">{RM_ACCOUNT.initials}</span><span><strong>{RM_ACCOUNT.name}</strong> <small>· {RM_ACCOUNT.code}</small></span>
+          <span className="top-rm" title={accountName}>
+            <span className="rm-avatar">{signedIn ? accountName.slice(0, 2).toUpperCase() : RM_ACCOUNT.initials}</span><span><strong>{accountName}</strong></span>
           </span>
-        </div>
+        </div>}
       </header>
 
       <main className="workspace-main">
         <div className="workspace-screen" key={smeId + ":" + screenEpoch}>
+          {tab === "portfolio" && <Portfolio identity={identity} onOpen={openProfile} onLogout={onLogout} />}
           <div hidden={tab !== "dashboard"}>
             <Dashboard smeId={smeId} consented={consented} revoked={revoked} revoking={revoking}
+              allowedProfiles={signedIn ? identity.cases : undefined} canManage={canDraft}
               scope={scope} error={consented || revoked ? grantError : null} onOpen={openProfile} onRevoke={() => void revokeConsent()} />
           </div>
           {consented && visited.has("forecast") && <div hidden={tab !== "forecast"}>
@@ -358,19 +439,38 @@ export default function App() {
           </div>}
           {consented && visited.has("stress") && <div hidden={tab !== "stress"}>
             <StressTest key={fundingPlanVersion} smeId={smeId} fundingPlan={fundingPlan} active={tab === "stress"} consented={consented} onGoConsent={() => setConsentOpen(true)}
-              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview}
+              copilotResult={copilotResult} manualDraft={manualDraft} onReview={sendToReview} canDraft={canDraft}
+              onSavedReview={(saved) => {
+                if (reviewDirty) return;
+                const plan = saved.inputs.non_credit ?? null;
+                if (plan !== fundingPlan) changeFundingPlan(plan);
+                sendToReview(saved.result);
+              }}
               copilotOpen={showCopilot} onOpenCopilot={() => setCopilotOpen(true)} onScenarioViewed={setViewedScenario} onComplete={() => complete("stress")} />
           </div>}
           {consented && visited.has("review") && <div hidden={tab !== "review"}>
-            <Review smeId={smeId} fundingPlan={fundingPlan} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
+            <Review key={reviewKey} identity={identity} smeId={smeId} fundingPlan={fundingPlan} sessionId={sessionId} onSession={(id) => { if (smeRef.current === smeId) setSessionId(id); }}
               onGoConsent={() => setConsentOpen(true)} scenarioDraft={reviewScenario} onPublished={() => complete("review")} onDirtyChange={setReviewDirty} />
           </div>}
+          {consented && tab === "history" && <History smeId={smeId} canDraft={canDraft} reviewDirty={reviewDirty}
+            target={historyTarget} onOpenReview={openHistorySession} />}
+          {consented && tab === "alerts" && <Alerts smeId={smeId} canManage={canDraft} target={alertTarget}
+            onHistory={(reference) => { setHistoryTarget(reference); goTo("history"); }}
+            onRevoke={() => { consentVersion.current += 1; clearCaseAccess(); }}
+            onRecheck={(draft) => { if (draft) setManualDraft(draft); goTo(draft ? "stress" : "options"); }} />}
+          {consented && tab === "handover" && <CaseHandover smeId={smeId} onSource={(source, reference) => {
+            if (source === "history") { setHistoryTarget(reference); goTo("history"); }
+            else if (source === "alerts") { setAlertTarget(reference); goTo("alerts"); }
+            else goTo("forecast");
+          }} />}
         </div>
         {tabIndex > 0 && <div className="workspace-actions">
           <button type="button" className="btn-secondary" onClick={() => goTo(TABS[tabIndex - 1].id)}><ArrowLeft size={16} /> {TABS[tabIndex - 1].label}</button>
           {tabIndex < TABS.length - 1 && <button type="button" onClick={() => goTo(TABS[tabIndex + 1].id)}>{TABS[tabIndex + 1].label} <ArrowRight size={16} /></button>}
         </div>}
         <footer className="workspace-disclaimer"><ShieldCheck size={15} /> {DISCLAIMER}</footer>
+        {identity.workspace_storage === "temporary" && ["portfolio", "alerts", "history", "handover", "stress"].includes(tab)
+          && <p className="workspace-disclaimer">Môi trường này lưu cảnh báo và kịch bản theo máy chủ tạm thời. Lưu dùng chung cần cấu hình PostgreSQL.</p>}
       </main>
 
       {visited.has("stress") && consented && <div id="workspace-copilot" className="workspace-copilot" hidden={!showCopilot}>

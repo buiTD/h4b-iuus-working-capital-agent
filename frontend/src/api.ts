@@ -67,6 +67,14 @@ export interface CashflowForecast {
   buffer_breach_weeks: number[];
   recovers_above_buffer_after_13w: boolean;
   decision_branch?: DecisionBranch | null;
+  calculation?: {
+    monthly_operating_expense_vnd: number;
+    buffer_days: number;
+    buffer_floor_vnd: number;
+    buffer_rounding_vnd: number;
+    funding_rounding_vnd: number;
+  } | null;
+  provenance?: { source_tables: string[]; record_ids: string[] };
 }
 
 export interface RepaymentSource {
@@ -95,6 +103,14 @@ export interface ProductOption {
   days_used: number | null;
   annual_rate: number | null;
   estimated_cost_vnd: number | null;
+  pricing_evidence?: {
+    calculation_days: number; interest_rate_annual: number; fee_rate: number;
+    interest_vnd: number; fee_vnd: number; uses_estimated_days: boolean;
+  } | null;
+  score_evidence?: {
+    total: number; tenor_penalty_points: number;
+    components: { metric: string; weight_percent: number; points: number }[];
+  } | null;
   payoff_date: string | null;
   repayment_sources: RepaymentSource[];
   ready: boolean;
@@ -275,6 +291,7 @@ export interface RepaymentBreakdown {
 }
 
 export interface StressResult {
+  stressed_top?: ProductOption | null;
   scenario: {
     invoice_id: string;
     delay_days: number;
@@ -338,6 +355,7 @@ interface ModelUsage {
   prompt_bytes: number;
   input_tokens: number | null;
   output_tokens: number | null;
+  output_limit_tokens?: number | null;
   cached_input_tokens: number | null;
   candidate_count: number;
   policy_excerpt_count: number;
@@ -413,12 +431,84 @@ export interface ReviewSession {
   current_revision: number;
   approved_revision: number | null;
   published_revision: number | null;
+  created_at: string;
+  created_by: string;
+  revisions: ReviewRevision[];
   audit_trail: AuditEntry[];
   current_payload: {
     analysis?: { top_option?: ProductOption | null; decision?: string; forecast?: CashflowForecast; missing_credit_docs?: string[]; non_credit_actions?: string[] };
     overrides?: { amount_vnd?: number; ma_san_pham?: string };
     scenario?: { invoice_id?: string; delay_days?: number; non_credit?: NonCreditPlan } | null;
   };
+}
+
+export interface ReviewSnapshot {
+  decision: string | null;
+  funding_need_vnd: number | null;
+  safety_buffer_vnd: number | null;
+  product_id: string | null;
+  amount_vnd: number | null;
+  estimated_cost_vnd: number | null;
+  payoff_date: string | null;
+  ready: boolean | null;
+  invoice_id: string | null;
+  delay_days: number | null;
+  original_collection_date: string | null;
+  revised_collection_date: string | null;
+  non_credit: NonCreditPlan | null;
+  non_credit_actions: string[];
+  missing_documents: string[];
+}
+
+export interface ReviewRevision {
+  revision_id: string;
+  revision_no: number;
+  note: string;
+  created_by: string;
+  created_at: string;
+  snapshot: ReviewSnapshot;
+}
+
+export type WorkspaceIdentity = {
+  username: string; role: "sandbox" | "rm" | "reviewer" | "admin"; cases: string[];
+  workspace_storage: "shared" | "temporary" | "local";
+};
+export type PortfolioCase = {
+  sme_id: string; consented: boolean; funding_need_vnd: number | null; unavailable: boolean;
+  shortage_within_30_days: boolean | null; awaiting_review: boolean | null;
+  missing_documents: boolean | null; repayment_warning: boolean | null; open_alerts: number | null;
+};
+export interface PortfolioData {
+  assigned: number; offset: number; next_offset: number | null; visible_financial_cases: number;
+  shortage_within_30_days: number; awaiting_review: number; missing_documents: number;
+  repayment_warning: number; needs_reassessment: number; cases: PortfolioCase[];
+}
+export type EventKind = "invoice_delayed" | "payment_received" | "unexpected_expense" | "revenue_decline" |
+  "credit_changed" | "document_expired" | "consent_revoked";
+export interface MonitoringEvent {
+  kind: EventKind; invoice_id?: string; delay_days?: number; amount_vnd?: number; week?: number;
+  percent?: number; credit_group?: number; document_code?: string;
+}
+export interface WorkspaceAlert {
+  alert_id: string; created_at: string; actor: string;
+  event: MonitoringEvent; severity: "critical" | "high" | "medium" | "low"; explanation: string;
+  baseline_session: string | null; baseline_revision: number | null;
+  before: ReviewSnapshot | null; after: ReviewSnapshot | null;
+  funding_delta_vnd: number | null; cost_delta_vnd: number | null;
+  resolved_by: string | null; resolved_at: string | null;
+}
+export interface ScenarioInputs { invoice_id: string; delay_days: number; non_credit?: NonCreditPlan | null }
+export interface SavedScenario {
+  scenario_id: string; created_at: string; actor: string; inputs: ScenarioInputs; result: StressResult;
+}
+export interface ProductivityData {
+  started_sessions: number; published_sessions: number; median_elapsed_minutes: number | null;
+  revisions: number; ai_traces_in_sample: number; provider_calls_in_sample: number; sample_limit: number;
+}
+export type HandoverMode = "summary" | "changes" | "pending" | "handover";
+export interface HandoverData {
+  mode: HandoverMode; llm_used: boolean;
+  facts: { source: "analysis" | "alerts" | "history"; reference: string; text: string }[];
 }
 
 export interface ReviewConfirmations {
@@ -501,9 +591,11 @@ function detailToText(detail: unknown): string {
 export const CONSENT_HEADER = "X-H4B-Consent";
 export const REVIEW_STATE_HEADER = "X-H4B-Review-State";
 export const CONSENT_REQUIRED_EVENT = "h4b:consent-required";
+export const SIGN_IN_REQUIRED_EVENT = "h4b:sign-in-required";
 
 const CONSENT_KEY = (smeId: string) => `h4b.consent.${smeId.trim().toUpperCase()}`;
 const REVIEW_KEY = "h4b.review-states";
+const SIGN_IN_KEY = "h4b.workspace-sign-in";
 let activeCase = "";
 const tabStorageFallback = new Map<string, string>();
 
@@ -535,6 +627,10 @@ function rememberReviewState(session: { session_id?: unknown; sme_id?: unknown; 
 export function setActiveCase(smeId: string) { activeCase = smeId.trim().toUpperCase(); }
 export function consentToken(smeId: string): string | null { return storageGet(CONSENT_KEY(smeId)); }
 export function forgetConsent(smeId: string) { storageSet(CONSENT_KEY(smeId), null); }
+export function forgetSignIn() {
+  storageSet(SIGN_IN_KEY, null);
+  storageSet(REVIEW_KEY, null);
+}
 
 function caseForRequest(path: string): string {
   const caseFromPath = /\/(SME[0-9A-Z_]+)(?:[/?]|$)/i.exec(path)?.[1] ?? /[?&]sme_id=([^&]+)/.exec(path)?.[1];
@@ -545,12 +641,12 @@ function stateHeaders(path: string, smeId: string): Record<string, string> {
   const headers: Record<string, string> = {};
   const consent = smeId ? consentToken(smeId) : null;
   if (consent) headers[CONSENT_HEADER] = consent;
-  if (path.includes("/review/sessions")) {
+  const signIn = storageGet(SIGN_IN_KEY);
+  if (signIn) headers.Authorization = `Bearer ${signIn}`;
+  if (path.includes("/review/sessions/")) {
     const states = readReviewStates();
     const sessionId = /\/review\/sessions\/([^/?]+)/.exec(path)?.[1];
-    const tokens = sessionId
-      ? [states[decodeURIComponent(sessionId)]?.token]
-      : Object.values(states).filter((item) => item.sme === smeId).sort((a, b) => b.at - a.at).slice(0, 5).map((item) => item.token);
+    const tokens = sessionId ? [states[decodeURIComponent(sessionId)]?.token] : [];
     const present = tokens.filter((token): token is string => Boolean(token));
     if (present.length) headers[REVIEW_STATE_HEADER] = present.join(",");
   }
@@ -588,6 +684,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         window.dispatchEvent(new CustomEvent(CONSENT_REQUIRED_EVENT, { detail: { smeId: target } }));
       }
     }
+    if (res.status === 401 && path !== "/api/v1/auth/session"
+      && headers.get("Authorization") === (storageGet(SIGN_IN_KEY) ? `Bearer ${storageGet(SIGN_IN_KEY)}` : null)) {
+      forgetSignIn();
+      window.dispatchEvent(new Event(SIGN_IN_REQUIRED_EVENT));
+    }
     throw new ApiError(res.status, code, detail, reasonCode);
   }
   const data = (await res.json()) as T;
@@ -618,6 +719,44 @@ export interface ConsentStatus {
 }
 
 export const api = {
+  authConfig: () => request<{ login_required: boolean; shared_database: boolean }>("/api/v1/auth/config"),
+  identity: () => request<WorkspaceIdentity>("/api/v1/auth/me"),
+  login: async (username: string, password: string) => {
+    const response = await request<{ token: string }>("/api/v1/auth/session", {
+      method: "POST", body: JSON.stringify({ username, password }),
+    });
+    storageSet(SIGN_IN_KEY, response.token);
+    return request<WorkspaceIdentity>("/api/v1/auth/me");
+  },
+  logout: async () => {
+    await request("/api/v1/auth/session", { method: "DELETE" });
+    forgetSignIn();
+  },
+  assign: (username: string, sme_id: string) =>
+    request<{ assigned: boolean }>("/api/v1/auth/assignments", {
+      method: "POST", body: JSON.stringify({ username, sme_id }),
+    }),
+  portfolio: (offset: number, caseIds: readonly string[]) => {
+    const tokens = caseIds.slice(offset, offset + 8).map(consentToken).filter(Boolean).join(",");
+    return request<PortfolioData>(`/api/v1/workspace/portfolio?limit=8&offset=${offset}`, {
+      headers: { [CONSENT_HEADER]: tokens },
+    });
+  },
+  savedScenarios: (smeId: string) => request<SavedScenario[]>(`/api/v1/workspace/${smeId}/scenarios`),
+  saveScenario: (smeId: string, inputs: ScenarioInputs) =>
+    request<SavedScenario>(`/api/v1/workspace/${smeId}/scenarios`, {
+      method: "POST", body: JSON.stringify(inputs),
+    }),
+  workspaceAlerts: (smeId: string) => request<WorkspaceAlert[]>(`/api/v1/workspace/${smeId}/alerts`),
+  simulateEvent: (smeId: string, event: MonitoringEvent) =>
+    request<WorkspaceAlert>(`/api/v1/workspace/${smeId}/events`, {
+      method: "POST", body: JSON.stringify(event),
+    }),
+  acknowledgeAlert: (smeId: string, alertId: string) =>
+    request<WorkspaceAlert>(`/api/v1/workspace/${smeId}/alerts/${alertId}/acknowledge`, { method: "POST" }),
+  productivity: (smeId: string) => request<ProductivityData>(`/api/v1/workspace/${smeId}/productivity`),
+  handover: (smeId: string, mode: HandoverMode) =>
+    request<HandoverData>(`/api/v1/workspace/${smeId}/handover?mode=${mode}`, { method: "POST" }),
   grantConsent: async (smeId: string) => {
     const record = await request<ConsentGrantOut>("/api/v1/consent", {
       method: "POST",
@@ -686,8 +825,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sme_id: smeId, created_by: actor, non_credit: plan, ...(scenario && { invoice_id: scenario.invoice_id, delay_days: scenario.delay_days }) }),
     }),
-  listSessions: (smeId: string) =>
-    request<ReviewSession[]>(`/api/v1/review/sessions?sme_id=${encodeURIComponent(smeId)}`),
+  listSessions: async (smeId: string) => {
+    const query = `sme_id=${encodeURIComponent(smeId)}`;
+    const sessions = await request<ReviewSession[]>(`/api/v1/review/sessions?${query}`);
+    const byId = new Map(sessions.map((session) => [session.session_id, session]));
+    const missing = Object.entries(readReviewStates()).filter(([id, item]) => item.sme === smeId && !byId.has(id));
+    for (let index = 0; index < missing.length; index += 4) {
+      const restored = await Promise.allSettled(missing.slice(index, index + 4).map(([id]) =>
+        request<ReviewSession>(`/api/v1/review/sessions/${encodeURIComponent(id)}?${query}`)));
+      restored.forEach((item) => { if (item.status === "fulfilled") byId.set(item.value.session_id, item.value); });
+    }
+    return [...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  },
   getSession: (sessionId: string, smeId?: string) =>
     request<ReviewSession>(
       `/api/v1/review/sessions/${sessionId}${smeId ? `?sme_id=${encodeURIComponent(smeId)}` : ""}`,
@@ -751,10 +900,11 @@ export const api = {
         }),
       },
     ),
-  getCustomerAdvisory: (sessionId: string, smeId?: string, revision: "current" | "published" = "current") => {
+  getCustomerAdvisory: (sessionId: string, smeId?: string, revision: "current" | "published" = "current", revisionNo?: number) => {
     const params = new URLSearchParams();
     if (smeId) params.set("sme_id", smeId);
     if (revision === "published") params.set("revision", "published");
+    if (revisionNo !== undefined) params.set("revision_no", String(revisionNo));
     const query = params.toString();
     return request<CustomerAdvisory>(
       `/api/v1/review/sessions/${sessionId}/customer-advisory${query ? `?${query}` : ""}`,
