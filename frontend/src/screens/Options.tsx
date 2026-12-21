@@ -109,6 +109,9 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
   }, [smeId, consented]);
 
   const top = analysis?.top_option ?? null;
+  const needDelta = nonCreditContext
+    ? nonCreditContext.funding_need_after_26w_vnd - nonCreditContext.funding_need_before_26w_vnd
+    : 0;
   const alt = analysis?.vpbank_alternative ?? null;
   const checklist = analysis?.checklist ?? [];
   const peer = alt ?? analysis?.ranked_options.find((option) => option.ma_san_pham !== top?.ma_san_pham);
@@ -172,8 +175,8 @@ export default function Options({ smeId, consented, onGoConsent, onResult, nonCr
                 <div><span>Nhu cầu cơ sở</span><strong><Money value={nonCreditContext.funding_need_before_26w_vnd} /></strong></div>
                 <div><span>Nhu cầu sau mô phỏng</span><strong><Money value={nonCreditContext.funding_need_after_26w_vnd} /></strong></div>
                 <div>
-                  <span>{nonCreditContext.direction === "decreased" ? "Nhu cầu giảm" : nonCreditContext.direction === "increased" ? "Nhu cầu tăng" : "Nhu cầu không đổi"}</span>
-                  <strong><Money value={Math.abs(nonCreditContext.delta_vnd)} /></strong>
+                  <span>{needDelta < 0 ? "Nhu cầu giảm" : needDelta > 0 ? "Nhu cầu tăng" : "Nhu cầu không đổi"}</span>
+                  {needDelta !== 0 && <strong><Money value={Math.abs(needDelta)} /></strong>}
                 </div>
               </div>
               <p className="muted small">Bảng phương án vay bên dưới dùng nhu cầu cơ sở. Dùng số sau mô phỏng để đối chiếu nếu các giả định có thể thực hiện.</p>
