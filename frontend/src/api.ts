@@ -500,6 +500,7 @@ export interface WorkspaceAlert {
   baseline_session: string | null; baseline_revision: number | null;
   before: ReviewSnapshot | null; after: ReviewSnapshot | null;
   funding_delta_vnd: number | null; cost_delta_vnd: number | null;
+  prior_amount_shortfall_vnd?: number | null;
   resolved_by: string | null; resolved_at: string | null;
 }
 export interface ScenarioInputs { invoice_id: string; delay_days: number; non_credit?: NonCreditPlan | null }

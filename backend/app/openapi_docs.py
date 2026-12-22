@@ -60,6 +60,11 @@ ERROR_SCHEMA: dict[str, Any] = {
 }
 
 _ERR = {"$ref": "#/components/schemas/ErrorResponse"}
+_DETAIL = {
+    "type": "object",
+    "required": ["detail"],
+    "properties": {"detail": {"type": "string"}},
+}
 _CONSENT_HEADER = {
     "name": "X-H4B-Consent",
     "in": "header",
@@ -109,6 +114,37 @@ def _responses_for(path: str) -> dict[str, dict[str, Any]]:
     return responses
 
 
+def _workspace_responses(path: str, method: str) -> dict[str, dict[str, Any]]:
+    def detail(description: str, *other_schemas: dict[str, Any]) -> dict[str, Any]:
+        schema = {"anyOf": [_DETAIL, *other_schemas]} if other_schemas else _DETAIL
+        return {"description": description, "content": {"application/json": {"schema": schema}}}
+
+    if path == "/api/v1/auth/session" and method == "post":
+        return {
+            "401": detail("Tên tài khoản hoặc mật khẩu sai."),
+            "404": detail("Chế độ sandbox không có đăng nhập."),
+            "422": detail("Thông tin đăng nhập không hợp lệ."),
+        }
+    if path == "/api/v1/auth/assignments":
+        responses = {"403": detail("Chỉ Admin được quản lý phân công.")}
+        if method == "post":
+            responses["404"] = detail("Không tìm thấy hồ sơ hoặc tài khoản RM/Reviewer.", _ERR)
+        return responses
+    if path.startswith("/api/v1/workspace/"):
+        responses = {
+            "403": detail("Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.", _ERR),
+        }
+        if path.endswith("/acknowledge"):
+            responses["404"] = detail("Không tìm thấy cảnh báo của hồ sơ.", _ERR)
+        if path.endswith(("/events", "/scenarios")) and method == "post":
+            responses["422"] = detail(
+                "Dữ liệu hoặc giả định mô phỏng không hợp lệ.",
+                {"$ref": "#/components/schemas/HTTPValidationError"},
+            )
+        return responses
+    return {}
+
+
 def install_openapi(app: FastAPI) -> None:
     """Replace ``app.openapi`` with a cached, enriched generator."""
 
@@ -132,7 +168,10 @@ def install_openapi(app: FastAPI) -> None:
                 {"name": "diagnosis", "description": "Chẩn đoán P01–P16 & tối ưu phi tín dụng"},
                 {"name": "stress", "description": "Stress-test nguồn trả nợ (§8.4)"},
                 {"name": "advisory", "description": "Trợ lý AI điều phối kịch bản"},
-                {"name": "review", "description": "RM review/approve/publish (BR-10)"},
+                {
+                    "name": "review",
+                    "description": "RM chuẩn bị và chốt, Reviewer quyết định (BR-10)",
+                },
                 {"name": "workspace access", "description": "Đăng nhập, vai trò và phân công SME"},
                 {"name": "workspace", "description": "Danh mục, kịch bản, cảnh báo và bàn giao"},
             ],
@@ -153,18 +192,21 @@ def install_openapi(app: FastAPI) -> None:
             if not path.startswith("/api/v1/"):
                 continue
             for method, operation in operations.items():
-                operation.setdefault("responses", {}).update(_responses_for(path))
+                responses = operation.setdefault("responses", {})
+                responses.update(_responses_for(path))
                 params = operation.setdefault("parameters", [])
                 if (
                     path not in {"/api/v1/auth/config", "/api/v1/auth/session"}
                     or method == "delete"
                 ):
                     operation["security"] = [{"WorkspaceSession": []}, {}]
-                    operation["responses"]["401"] = {
+                    responses["401"] = {
                         "description": (
                             "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
-                        )
+                        ),
+                        "content": {"application/json": {"schema": _DETAIL}},
                     }
+                responses.update(_workspace_responses(path, method))
                 if (
                     "{sme_id}" in path
                     or path.startswith("/api/v1/review")

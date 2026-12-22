@@ -1,8 +1,9 @@
-"""E2E verification of the 5 mandatory demo scenarios against the live API.
+"""Verify four demo cases and one data-quality case on an isolated test deployment.
 
 Works in both consent modes: the consent_token returned by POST /api/v1/consent is sent
 as ``X-H4B-Consent`` on every call (required when ``H4B_CONSENT_MODE=token``, harmless in
 store mode), and review state tokens are echoed back as ``X-H4B-Review-State``.
+With required auth, use assigned RM and Reviewer accounts via H4B_E2E_* credentials.
 
 Usage:
     python scripts/e2e_demo.py                       # http://127.0.0.1:8001
@@ -18,6 +19,7 @@ import sys
 from typing import Any
 
 import httpx
+from workspace_auth import workspace_headers
 
 DEFAULT_BASE = "http://127.0.0.1:8001"
 SCENARIOS = ["SME0009", "SME1091", "SME0007", "SME1305", "SME1339"]
@@ -33,10 +35,11 @@ def _json(resp: httpx.Response, step: str, expected: tuple[int, ...] = (200,)) -
     return resp.json()
 
 
-def run_case(client: httpx.Client, sme: str) -> None:
+def run_case(client: httpx.Client, sme: str, roles: dict[str, dict[str, str]]) -> None:
     grant = _json(
         client.post(
             "/api/v1/consent",
+            headers=roles["rm"],
             json={
                 "sme_id": sme,
                 "scopes": ["cic", "core_banking", "e_invoice"],
@@ -50,11 +53,13 @@ def run_case(client: httpx.Client, sme: str) -> None:
     headers = {"X-H4B-Consent": grant["consent_token"]} if grant.get("consent_token") else {}
 
     def get(path: str, step: str, **kw: Any) -> Any:
-        return _json(client.get(path, headers=headers, **kw), step)
+        return _json(client.get(path, headers={**headers, **roles["rm"]}, **kw), step)
 
-    def post(path: str, step: str, extra: dict[str, str] | None = None, **kw: Any) -> Any:
+    def post(
+        path: str, step: str, extra: dict[str, str] | None = None, role: str = "rm", **kw: Any
+    ) -> Any:
         return _json(
-            client.post(path, headers={**headers, **(extra or {})}, **kw),
+            client.post(path, headers={**headers, **roles[role], **(extra or {})}, **kw),
             step,
             expected=(200, 201),
         )
@@ -112,6 +117,7 @@ def run_case(client: httpx.Client, sme: str) -> None:
         "/api/v1/review/sessions", "review create", json={"sme_id": sme, "created_by": "e2e_test"}
     )
     sid = sess["session_id"]
+    preview = None
     for action, actor in (("submit", "e2e_maker"), ("approve", "e2e_checker"), ("publish", "e2e")):
         payload = {"actor": actor}
         if action in {"approve", "publish"}:
@@ -122,14 +128,28 @@ def run_case(client: httpx.Client, sme: str) -> None:
                 "risks_and_documents": True,
                 "customer_summary": True,
             }
+        extra = {"X-H4B-Review-State": sess["state_token"]} if sess.get("state_token") else {}
+        if action == "publish":
+            preview = _json(
+                client.get(
+                    f"/api/v1/review/sessions/{sid}/customer-advisory",
+                    headers={**headers, **roles["rm"], **extra},
+                    params={"sme_id": sme},
+                ),
+                "preview",
+            )
         sess = post(
             f"/api/v1/review/sessions/{sid}/{action}",
             f"review {action}",
-            extra={"X-H4B-Review-State": sess["state_token"]} if sess.get("state_token") else None,
+            extra=extra,
+            role="reviewer" if action == "approve" else "rm",
+            params={"sme_id": sme},
             json=payload,
         )
     if sess["status"] != "published":
         raise StepFailed(f"review: status {sess['status']} sau publish")
+    if preview is None or preview["exported_revision_no"] != sess["published_revision"]:
+        raise StepFailed("Published revision differs from the reviewed preview.")
     print(f"review: {sid} -> published (audit {len(sess['audit_trail'])} entries)")
 
 
@@ -138,15 +158,16 @@ def main() -> int:
     parser.add_argument("--base", default=os.environ.get("H4B_E2E_BASE", DEFAULT_BASE))
     args = parser.parse_args()
 
-    client = httpx.Client(base_url=args.base.rstrip("/"), timeout=60)
     failures: list[str] = []
-    for sme in SCENARIOS:
-        print(f"\n=== {sme} ===")
-        try:
-            run_case(client, sme)
-        except (StepFailed, httpx.HTTPError, KeyError) as exc:
-            failures.append(f"{sme}: {exc}")
-            print(f"FAILED: {exc}")
+    with httpx.Client(base_url=args.base.rstrip("/"), timeout=60) as client:
+        with workspace_headers(client, "rm", "reviewer") as roles:
+            for sme in SCENARIOS:
+                print(f"\n=== {sme} ===")
+                try:
+                    run_case(client, sme, roles)
+                except (StepFailed, httpx.HTTPError, KeyError) as exc:
+                    failures.append(f"{sme}: {exc}")
+                    print(f"FAILED: {exc}")
 
     print("\nFAILURES:", failures if failures else "none")
     return 1 if failures else 0

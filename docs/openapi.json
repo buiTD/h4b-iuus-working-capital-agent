@@ -71,11 +71,19 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Thông tin đăng nhập không hợp lệ.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -86,6 +94,42 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Tên tài khoản hoặc mật khẩu sai.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Chế độ sandbox không có đăng nhập.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -125,7 +169,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [],
@@ -166,7 +225,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [],
@@ -211,7 +285,40 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Chỉ Admin được quản lý phân công.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [],
@@ -274,7 +381,65 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Chỉ Admin được quản lý phân công.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy hồ sơ hoặc tài khoản RM/Reviewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "parameters": [],
@@ -356,7 +521,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [],
@@ -430,7 +610,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -505,7 +700,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -580,7 +790,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -668,7 +893,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -777,7 +1017,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -898,7 +1153,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1019,7 +1289,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1120,7 +1405,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1220,7 +1520,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1311,7 +1626,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1436,7 +1766,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1561,7 +1906,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1660,7 +2020,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1751,7 +2126,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1852,7 +2242,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1953,7 +2358,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2077,7 +2497,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2122,7 +2557,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [],
@@ -2224,7 +2674,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2331,7 +2796,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2426,7 +2906,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2526,7 +3021,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2617,7 +3127,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -2750,7 +3275,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2876,7 +3416,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3012,7 +3567,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3148,7 +3718,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3284,7 +3869,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3420,7 +4020,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3437,7 +4052,7 @@
           "review"
         ],
         "summary": "Approve Review Session",
-        "description": "RM approves the current revision after verifying active consent.\n\nMissing credit-file documents do not block approval (the advisory lists them for\nthe SME), but they are written into the audit trail so the decision is traceable.",
+        "description": "The assigned Reviewer approves the current revision after the required checks.\n\nActive case consent is also required.\n\nMissing credit-file documents do not block approval (the advisory lists them for\nthe SME), but they are written into the audit trail so the decision is traceable.",
         "operationId": "approve_review_session_api_v1_review_sessions__session_id__approve_post",
         "parameters": [
           {
@@ -3556,7 +4171,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3692,7 +4322,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3853,7 +4498,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3937,7 +4597,47 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4011,11 +4711,26 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4031,7 +4746,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4089,11 +4819,26 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Dữ liệu hoặc giả định mô phỏng không hợp lệ.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    }
+                  ]
                 }
               }
             }
@@ -4109,11 +4854,26 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4129,7 +4889,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4203,11 +4978,26 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4223,7 +5013,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4283,11 +5088,26 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Dữ liệu hoặc giả định mô phỏng không hợp lệ.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    }
+                  ]
                 }
               }
             }
@@ -4303,11 +5123,26 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4323,7 +5158,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4402,27 +5252,72 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
           },
           "404": {
-            "description": "SME_NOT_FOUND / PRODUCT_NOT_FOUND",
+            "description": "Không tìm thấy cảnh báo của hồ sơ.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4492,11 +5387,26 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4512,7 +5422,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4598,11 +5523,26 @@
             }
           },
           "403": {
-            "description": "CONSENT_REQUIRED (thiếu/đã thu hồi consent theo scope) hoặc CROSS_CUSTOMER_ACCESS_DENIED (phiên không thuộc sme_id)",
+            "description": "Thiếu consent, hồ sơ ngoài phân công hoặc sai vai trò.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "detail"
+                      ],
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -4618,7 +5558,22 @@
             }
           },
           "401": {
-            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -10117,6 +11072,17 @@
             ],
             "title": "Funding Delta Vnd"
           },
+          "prior_amount_shortfall_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior Amount Shortfall Vnd"
+          },
           "cost_delta_vnd": {
             "anyOf": [
               {
@@ -10339,7 +11305,7 @@
     },
     {
       "name": "review",
-      "description": "RM review/approve/publish (BR-10)"
+      "description": "RM chuẩn bị và chốt, Reviewer quyết định (BR-10)"
     },
     {
       "name": "workspace access",

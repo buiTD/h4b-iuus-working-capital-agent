@@ -24,10 +24,10 @@ h4b-wc-agent/
 │       ├── diagnosis/              # Khối 1: chẩn đoán nguyên nhân + tối ưu phi tín dụng
 │       ├── stress/                 # Khối 2: điều phối stress-test nguồn trả nợ + tự điều chỉnh khuyến nghị
 │       ├── llm/                    # LLM client (OpenAI-compatible), prompts, guardrails, fallback deterministic
-│       ├── review/                 # Khối 3: RM Review/Approve workflow + audit trail (SQLite riêng)
+│       ├── review/                 # Luồng duyệt độc lập và nhật ký trong DB trạng thái
 │       └── security/               # PII masking & quản lý Consent theo từng sme_id
 ├── docs/                           # api-specification.md (D7), prompt-engineering.md (D8), pain-code-rules.md
-├── frontend/                       # React + Vite + TS: 6 màn hình RM (dashboard → review)
+├── frontend/                       # React + Vite + TS: 6 bước tư vấn và workspace
 ├── scripts/                        # e2e_demo.py: bốn hồ sơ demo và một hồ sơ kiểm thử bổ sung
 ├── tests/                          # Unit tests, API integration tests, real-dataset smoke tests
 ├── .env.example                    # Mẫu biến môi trường (copy thành .env, không commit .env)
@@ -92,7 +92,7 @@ uvicorn app.main:app --app-dir backend --reload
 
 Truy cập Swagger UI tại: `http://127.0.0.1:8000/docs`
 
-### Frontend (6 màn hình RM)
+### Frontend (6 bước tư vấn và workspace)
 
 ```bash
 cd frontend
@@ -101,7 +101,7 @@ npm run dev        # http://localhost:5173 (proxy /api -> 127.0.0.1:8000)
 npm run build      # build production (CI chạy lệnh này)
 ```
 
-Luồng UI: (1) Dashboard ghi consent → (2) Dự báo 26 tuần → (3) Chẩn đoán & chọn đòn bẩy phi tín dụng → (4) So sánh phương án + VPBank alternative + checklist hồ sơ → (5) Stress-test bằng chat tự nhiên hoặc chọn thủ công → (6) RM Review/Approve/Publish kèm audit trail.
+Luồng UI: (1) chọn hồ sơ và kiểm tra consent → (2) phân tích và tối ưu phi tín dụng → (3) dự báo dòng tiền → (4) so sánh phương án → (5) stress-test → (6) duyệt và chốt tư vấn. Admin phân công. RM chuẩn bị và gửi nháp. Reviewer xác nhận ba nội dung, duyệt hoặc trả kèm lý do. RM xem trước rồi chốt bản đã duyệt. Danh mục, lịch sử, bằng chứng tính toán, cảnh báo mô phỏng và bàn giao hỗ trợ sáu bước.
 
 ### Luồng gọi thử chuẩn (tuân thủ Consent trước khi truy xuất dữ liệu)
 
@@ -142,7 +142,7 @@ ruff format --check backend tests
 pytest -v
 ```
 
-* Trong môi trường CI (GitHub Actions) không có file `working_capital.sqlite`, bộ test dùng fixture SQLite giả lập trong `tests/conftest.py` (tự gán `H4B_DATA_DB`).
+* CI chạy các fixture SQLite và integration test workspace với PostgreSQL. Bộ practice CSV riêng của BTC chỉ chạy khi có `H4B_PRACTICE_DIR`.
 * Sau khi đổi API, chạy `python scripts/export_openapi.py` để cập nhật `docs/openapi.json` (test `tests/test_openapi_contract.py` sẽ báo nếu quên).
 * Khi chạy trên máy local có sẵn `../ai-working-capital-financing/data/working_capital.sqlite` (hoặc đặt `H4B_REAL_DATA_DB`), `tests/test_real_dataset_smoke.py` kiểm chứng 6 hồ sơ thực tế (`SME0009`, `SME1091`, `SME0007`, `SME0043`, `SME0193`, `SME1301`) và `tests/test_practice_eligibility_684.py` đối chiếu khớp **684/684** cặp trong `practice_set/practice_t1_eligibility.csv`.
 
@@ -163,7 +163,7 @@ Script dùng `SME0009`, đo p50/p95 và tỷ lệ lỗi qua consent, chẩn đo�
 dự báo, đánh giá và stress-test thủ công. Bài đo không gọi LLM. Có thể trỏ đến
 proxy loopback cổng 8000 khi hai backend độc lập đang chạy.
 
-Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ bổ sung. Các bài kiểm tra bao phủ consent, áp dụng phi tín dụng xuyên suốt so sánh và duyệt, trợ lý ở 1440/1280/1024px và luồng duyệt lại sau khi sửa. Khi tải lại trang, hệ thống kiểm tra quyền trước khi khôi phục hồ sơ và màn hình. CI chạy job `e2e-playwright`.
+Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ bổ sung. Các bài kiểm tra bao phủ consent, áp dụng phi tín dụng xuyên suốt so sánh và duyệt, trợ lý ở 1440/1280/1024px và luồng duyệt lại sau khi sửa. Khi tải lại trang, hệ thống kiểm tra quyền trước khi khôi phục hồ sơ và màn hình. CI chạy cả sandbox nhiều instance và hai luồng PostgreSQL riêng, gồm workspace sandbox và đăng nhập đủ Admin/RM/Reviewer.
 
 ---
 
@@ -188,7 +188,7 @@ Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ b�
 ## 6. Kiến trúc & Nguyên tắc tuân thủ (Mục 6.4 Đề bài)
 
 * **Phương án phi tín dụng:** RM thấy nhu cầu cơ sở và nhu cầu còn lại cạnh nhau. Sau khi RM chọn áp dụng giả định, hệ thống tính lại số tiền, xếp hạng, stress-test và bản tư vấn trên cùng dòng tiền. Khoản chi dời ra ngoài 26 tuần vẫn phải thanh toán và cần thêm dữ liệu để kết luận.
-* **Xác nhận trước khi duyệt:** API yêu cầu số phiên bản hiện tại và ba xác nhận của RM về số tiền/nguồn trả, rủi ro/hồ sơ và nội dung dự kiến tư vấn. Bản sửa phải được xác nhận lại. Sau khi duyệt, RM xem trước rồi chốt đúng phiên bản tư vấn để chia sẻ.
+* **Xác nhận trước khi duyệt:** API yêu cầu số phiên bản hiện tại và ba xác nhận của Reviewer về số tiền/nguồn trả, rủi ro/hồ sơ và nội dung dự kiến tư vấn. Bản sửa phải được xác nhận lại. Sau khi duyệt, RM xem trước rồi chốt đúng phiên bản tư vấn để chia sẻ.
 * **Bản tư vấn cho khách hàng:** nêu số tiền, chi phí ước tính, ngày giải ngân và tất toán, ngày thu của từng nguồn trả cùng hồ sơ cần bổ sung. Nếu RM sửa số tiền, lịch trả và chi phí cũ được bỏ để RM xác minh lại.
 
 * **Read-only Dataset (`H4B_DATA_DB`):** mọi truy vấn đều mở SQLite với `?mode=ro`, đảm bảo không làm sai lệch dữ liệu gốc.
@@ -242,8 +242,8 @@ Lần đo local trên hai API và PostgreSQL dùng chung với 10 request đồn
 ### Bốn hồ sơ demo chính
 * [x] **`SME0009` (toàn thị trường):** MB và VPBank cùng đáp ứng 5,306 tỷ, dùng vốn 124 ngày. `P-VPB-REV` cần giảm tổng chi phí ít nhất 32.964.070 đồng về 229.195.941 đồng để xếp trước khi các yếu tố khác giữ nguyên. Ở mức hòa chi phí, VPBank có ngày có thể giải ngân sớm hơn. Nếu SME cần vốn ngày 11–12/12/2026, RM có thể ưu tiên kiểm tra phương án VPBank theo hạn chi mới.
   * Demo hóa đơn `AR-SME0009-0055` chậm 14 ngày, ngày thu chuyển từ 26/12/2026 sang 09/01/2027. Nhu cầu vốn tăng lên **6,035 tỷ đồng**. Khoản vay gốc thiếu **729 triệu đồng** so với nhu cầu có tính dự phòng. Cùng sản phẩm được tính lại ở mức 6,035 tỷ đồng và đạt kiểm tra theo tuần. Tại tuần trả ngày 28/04/2027, số dư dự kiến sau gốc và 260,7 triệu đồng chi phí là khoảng 1,462 tỷ đồng, cao hơn mức dự phòng 345,848 triệu đồng. Các khoản thu được liệt kê đã nằm trong dự báo. RM cần xác minh lịch thu chi và hồ sơ trước khi tư vấn.
-  * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn và so sánh. Chọn **Áp dụng kịch bản +14 ngày** và chuyển bản +14 sang RM duyệt theo đường chính của demo.
-* [x] **`SME1091` (chỉ VPBank):** bao thanh toán `P-VPB-FACT` đáp ứng 4,035 tỷ trong 54 ngày với chi phí 97,9 triệu. Các phương án 500 triệu có chi phí tuyệt đối thấp hơn nhưng để lại hơn 3,5 tỷ nhu cầu. RM có thể thử thu sớm, giãn chi hoặc vốn chủ trước khi đánh giá lại.
+  * Hỏi tiếp “Nếu tăng lên 21 ngày thì sao?” để giữ cùng hóa đơn và so sánh. Chọn **Áp dụng kịch bản +14 ngày** và RM gửi bản +14 cho Reviewer theo đường chính của demo.
+* [x] **`SME1091` (chỉ VPBank):** bao thanh toán `P-VPB-FACT` đáp ứng 4,035 tỷ trong 54 ngày với chi phí 97,9 triệu. Các phương án 500 triệu có chi phí tuyệt đối thấp hơn nhưng để lại hơn 3,5 tỷ nhu cầu. Khi áp dụng 500 triệu vốn chủ, nhu cầu còn 3,535 tỷ và chi phí dự kiến còn 85.789.123 đồng, giảm 12.134.247 đồng so với baseline.
 * [x] **Tình huống 3 — `SME0007` (thi_truong, nhánh 4a):** biên gộp 15,24% < chi phí vận hành/doanh thu 25,14%, EBITDA âm 12/12 tháng → `do_not_borrow_structural` dù 6/14 sản phẩm qua Appendix A và đủ 5 giấy tờ chung — eligibility không đồng nghĩa affordability.
   * [x] **Tình huống 4 — `SME1305` (hộ kinh doanh, nhánh 4b):** `P-VPB-HKD` định cỡ 1,533 tỷ/124 ngày nhưng chi phí 77,8 triệu vượt số dư tối thiểu sau phục hồi (42,6 triệu tuần 26) → `defer_and_restructure`. Mô phỏng thu sớm mặc định với chiết khấu 2% làm nhu cầu tăng lên 1,535 tỷ. RM có thể thử giãn khoản chi hoặc bổ sung vốn chủ. `P-VPB-LIMIT` 40,6 triệu dưới sàn 50 triệu (D11).
 
@@ -258,3 +258,11 @@ Lần đo local trên hai API và PostgreSQL dùng chung với 10 request đồn
 * **Feasibility gate (§8.4):** gắn giải ngân/trả nợ vào đúng tuần; thủng buffer sau tất toán hiển thị riêng, không phục hồi trước tuần 26 → không ready.
 * **Checklist BR-11:** tách giấy tờ ngân hàng truy xuất (có consent: `sao_ke`, `uy_quyen_cic`) vs khách hàng cung cấp (`dk_kd`/`dk_hkd`, `to_khai_thue`, `bctc`), gắn nhãn "không rõ" khi thiếu dữ liệu.
 * **Stress-test (§8.4):** preset mặc định +7/+14/+28 ngày qua `POST /api/v1/stress-test/{sme_id}/presets`; kịch bản vượt tuần 26 được gắn cờ `horizon_exceeded` (unverified), không giả định tiền sau kỳ dự báo.
+
+### Bằng chứng kiểm thử Round 2
+
+Bản production đối chiếu ban đầu là [`8653249`](https://github.com/buiTD/h4b-iuus-working-capital-agent/commit/8653249). Khi tái lập bản đang đọc, lấy mã bằng `git rev-parse --short HEAD`.
+
+Lượt chạy tham chiếu trên 1.350 hồ sơ mô phỏng có 1.038 phương án tài trợ có điều kiện (76,9%). 312 hồ sơ còn lại (23,1%) thuộc các kết luận khác. Phân bố gồm 120 chưa cần hành động, 115 hoãn và điều chỉnh, 50 không có tín dụng khả thi, 25 không vay vì lỗ cơ cấu và 2 theo dõi vùng đệm.
+
+`scripts/e2e_demo.py` chạy bốn case demo và SME1339. `scripts/evaluate_advisory.py` đo các lượt hỏi và đối chiếu phép tính cho SME0009. Dùng môi trường kiểm thử cách ly. Khi bật đăng nhập, đặt `H4B_E2E_RM_USERNAME`, `H4B_E2E_RM_PASSWORD` và với E2E full flow đặt thêm hai biến tương ứng `H4B_E2E_REVIEWER_USERNAME`, `H4B_E2E_REVIEWER_PASSWORD`. Admin cần phân công các hồ sơ kiểm thử cho tài khoản tương ứng.

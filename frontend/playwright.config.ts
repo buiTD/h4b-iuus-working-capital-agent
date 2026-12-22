@@ -40,7 +40,14 @@ export default defineConfig({
           timeout: 120_000,
           env: { H4B_APP_DB: process.env.H4B_APP_DB ?? "/tmp/h4b_e2e_app.sqlite" },
         },
-        { command: "npm run dev", url: "http://localhost:5173", reuseExistingServer: true, timeout: 120_000 },
+        {
+          command: process.env.E2E_FRONTEND_PREVIEW === "1"
+            ? "npm run preview -- --port 5173 --strictPort"
+            : "npm run dev",
+          url: "http://localhost:5173",
+          reuseExistingServer: true,
+          timeout: 120_000,
+        },
       ]
     : undefined,
 });
