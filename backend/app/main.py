@@ -107,6 +107,7 @@ from app.workspace import (
     monitor,
     portfolio_baseline,
     prioritize_handover,
+    published_handover_facts,
 )
 
 logger = logging.getLogger("h4b_wc_agent")
@@ -1334,7 +1335,9 @@ def create_app(
         active_store: Annotated[ConsentStore, Depends(get_consent_store)],
         sme_id: Annotated[str | None, Query()] = None,
     ) -> ReviewSessionOut:
-        """RM approves the current revision after verifying active consent.
+        """The assigned Reviewer approves the current revision after the required checks.
+
+        Active case consent is also required.
 
         Missing credit-file documents do not block approval (the advisory lists them for
         the SME), but they are written into the audit trail so the decision is traceable.
@@ -1350,7 +1353,8 @@ def create_app(
             )
         ]
         confirmations = (
-            "RM đã kiểm tra số tiền và nguồn trả nợ, rủi ro và hồ sơ, bản tư vấn gửi khách."
+            "Người duyệt đã kiểm tra số tiền và nguồn trả nợ, "
+            "rủi ro và hồ sơ, bản tư vấn gửi khách."
         )
         note = payload.reason.strip()
         return store.act(
@@ -1685,12 +1689,8 @@ def create_app(
                 )
         if published and mode in {"summary", "changes", "handover"}:
             session, rev_no = published
-            facts.append(
-                HandoverFact(
-                    source="history",
-                    reference=f"{session.session_id}@{rev_no}",
-                    text=f"Bản tư vấn đã gửi gần nhất là phiên bản {rev_no}.",
-                )
+            facts.extend(
+                published_handover_facts(session, rev_no, analysis.forecast.funding_need_26w_vnd)
             )
         result = prioritize_handover(facts, mode, sme_id=sme_id, traces=traces, client=LLMClient())
         require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)

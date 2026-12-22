@@ -2,14 +2,19 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản tài liệu | 2.0 (20/12/2026) |
+| Phiên bản tài liệu | 2.1 (22/12/2026) |
 | Phiên bản API | `v1` (tiền tố `/api/v1`), app `0.1.0` |
 | Hợp đồng máy đọc được | [`docs/openapi.json`](openapi.json) (OpenAPI 3.1, sinh từ code bằng `python scripts/export_openapi.py`; test `tests/test_openapi_contract.py` chặn lệch) |
 | Swagger UI | `GET /docs` · ReDoc `GET /redoc` · JSON `GET /openapi.json` |
 | Base URL | Local: `http://127.0.0.1:8000` · Frontend dev proxy: `http://localhost:5173` · Vercel: `https://<deployment>.vercel.app` (cùng origin với UI) |
-| Phạm vi | 34 operation nội bộ trên 32 path (mục 4–11). Mục 13 mô tả tích hợp trong và sau MVP |
+| Phạm vi | 48 thao tác trên 43 đường dẫn theo OpenAPI. Nhóm lõi có 34/32. Nhóm xác thực và workspace có 14/11. |
 
-**Thay đổi so với 1.x**
+**Thay đổi ở 2.1**
+
+- Bổ sung đăng nhập theo vai trò, phân công, PostgreSQL dùng chung, danh mục, lịch sử, kịch bản, cảnh báo, chỉ số xử lý và bàn giao.
+- Cảnh báo tách số vốn thiếu nếu giữ số tiền cũ khỏi phương án tính lại. Bàn giao dẫn tới revision đã chốt.
+
+**Thay đổi ở 2.0**
 
 - Thêm `consent_token` trong `POST /api/v1/consent` và header `X-H4B-Consent` (mục 2.3) để consent không bị mất khi deploy serverless nhiều instance.
 - Thêm `GET /api/v1/consent/{sme_id}/status` (consent có hiệu lực trên instance đang phục vụ).
@@ -31,8 +36,8 @@
 | Trường chung của response tư vấn | `is_mock: true`, `as_of_date`, `disclaimer` (“không phải kết quả thẩm định hay cam kết phê duyệt tín dụng”), `provenance` |
 | `provenance` | `{source_system, source_tables[], record_ids[], query_sme_id}` — truy vết số liệu tới bảng/bản ghi gốc |
 | Mã hồ sơ | `sme_id` dạng `SME0009`; mã sản phẩm `ma_san_pham` dạng `P-VPB-REV`; mã khoản thu `AR-SME0009-0055` |
-| Dataset | SQLite read-only (`?mode=ro`, `H4B_DATA_DB`). Trạng thái ứng dụng (consent, review, trace AI) ở DB riêng `H4B_APP_DB` |
-| Xác thực người dùng | Sandbox chưa có SSO; định danh RM truyền trong body (`created_by`, `actor`) và được ghi audit. Khi tích hợp ngân hàng sẽ thay bằng OAuth2/OIDC (mục 13) |
+| Dataset | SQLite read-only (`?mode=ro`, `H4B_DATA_DB`). Trạng thái ứng dụng dùng PostgreSQL qua `H4B_APP_DATABASE_URL`, hoặc SQLite riêng qua `H4B_APP_DB` khi chạy local/sandbox. |
+| Xác thực người dùng | Khi bật đăng nhập, audit lấy tên từ phiên Bearer. Sandbox mô phỏng mới dùng `created_by` và `actor` trong body. Khi tích hợp ngân hàng sẽ thay bằng OAuth2/OIDC (mục 13) |
 
 ---
 
@@ -42,7 +47,7 @@
 
 - Consent gắn với cặp `(sme_id, scope)`. Scope: `cic`, `core_banking`, `e_invoice`.
 - Mọi endpoint đọc dữ liệu hồ sơ kiểm tra consent **trước** khi truy vấn. Thiếu/đã thu hồi → `403 CONSENT_REQUIRED` (kèm `required_scope`).
-- Consent giới hạn theo hồ sơ và từng phạm vi. Sau thu hồi thành công, UI khóa hồ sơ và xóa quyền đã lưu trong tab; trong chế độ serverless, dấu thu hồi được lưu trên instance xử lý và chưa đồng bộ toàn bộ deployment.
+- Consent giới hạn theo hồ sơ và từng phạm vi. Sau thu hồi thành công, UI khóa hồ sơ và xóa quyền đã lưu trong tab; PostgreSQL dùng chung ghi thu hồi cho mọi instance. Sandbox Vercel dùng SQLite tạm có dấu thu hồi theo instance.
 
 | Nhóm endpoint | Scope bắt buộc |
 |---|---|
@@ -583,7 +588,7 @@ MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `H4B_DATA_DB` | — (Vercel: dataset đóng gói) | Dataset SQLite read-only |
-| `H4B_APP_DB` | `./h4b_app.sqlite` (Vercel: `/tmp/h4b_app.sqlite`) | Consent, review, trace |
+| `H4B_APP_DB` | `./h4b_app.sqlite` (sandbox Vercel: `/tmp/h4b_app.sqlite`) | SQLite trạng thái khi DSN trống |
 | `H4B_APP_DATABASE_URL` | trống | DSN PostgreSQL cho trạng thái dùng chung |
 | `H4B_AUTH_MODE` | `sandbox` | `required` bật tài khoản, phân công và vai trò |
 | `H4B_CONSENT_MODE` | `store` (Vercel: `token`) | Mục 2.2 |
@@ -595,6 +600,14 @@ MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các
 
 ---
 
+| Môi trường | Dataset | Trạng thái ứng dụng |
+| --- | --- | --- |
+| Local | SQLite BTC chỉ đọc | SQLite riêng hoặc PostgreSQL |
+| Kiểm thử | Fixture SQLite hoặc SQLite BTC chỉ đọc | SQLite tạm và schema PostgreSQL cách ly |
+| Production có đăng nhập | SQLite BTC đóng gói, chỉ đọc | PostgreSQL dùng chung |
+
+Khi cả hai biến được đặt, DSN hợp lệ trong `H4B_APP_DATABASE_URL` được ưu tiên. DSN khác `postgresql://` hoặc `postgres://` bị từ chối. Chỉ khi DSN trống mới đọc `H4B_APP_DB`.
+
 ## 15. Kiểm thử hợp đồng
 
 - `pytest` — unit + API, gồm `tests/test_stateless_instances.py` (consent/review qua 2 instance), `tests/test_openapi_contract.py` (OpenAPI không lệch code).
@@ -602,22 +615,30 @@ MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các
 
 ## 16. Danh mục, phân quyền và lịch sử
 
-Chế độ `H4B_AUTH_MODE=required` xác thực Bearer token. Mọi thao tác theo hồ sơ xác minh phân công trên backend. Mọi truy xuất dữ liệu được bảo vệ vẫn cần consent phù hợp. Reviewer phê duyệt hoặc trả lại. RM chịu trách nhiệm ghi nhận consent, tạo, sửa, gửi duyệt và chốt. Người thao tác audit lấy từ phiên đăng nhập.
+Chế độ `H4B_AUTH_MODE=required` xác thực Bearer token. Mọi thao tác theo hồ sơ xác minh phân công trên backend. Mọi truy xuất dữ liệu được bảo vệ vẫn cần consent phù hợp. Reviewer đã được phân công phê duyệt hoặc trả lại kèm lý do. RM ghi consent, tạo, sửa, gửi duyệt, xem trước và chốt. Người thao tác audit lấy từ phiên đăng nhập.
 
-| HTTP | Route | Kết quả hoặc hành động |
-| --- | --- | --- |
-| GET | `/api/v1/auth/config` | Chế độ đăng nhập và trạng thái cấu hình DB dùng chung |
-| POST / DELETE | `/api/v1/auth/session` | Đăng nhập nhận token 8 giờ và `identity` với vai trò, hồ sơ và nơi lưu trạng thái / thu hồi phiên bằng Bearer token |
-| GET | `/api/v1/auth/me` | Vai trò, hồ sơ được giao và chế độ lưu trữ |
-| GET / POST | `/api/v1/auth/assignments` | Admin xem tài khoản RM và người duyệt cùng hồ sơ được giao / phân công hồ sơ |
-| GET | `/api/v1/workspace/portfolio?offset=0&limit=8` | Hồ sơ được giao và chỉ số có dữ liệu trên trang |
-| GET / POST | `/api/v1/workspace/{sme_id}/scenarios` | Tải kịch bản đã lưu / chạy lại và lưu theo giả định |
-| GET | `/api/v1/workspace/{sme_id}/alerts` | Cảnh báo đã đối chiếu |
-| POST | `/api/v1/workspace/{sme_id}/events` | Chạy một sự kiện mô phỏng |
-| POST | `/api/v1/workspace/{sme_id}/alerts/{alert_id}/acknowledge` | Ghi người và thời điểm xác nhận xử lý |
-| GET | `/api/v1/workspace/{sme_id}/productivity` | Số phiên, bản lưu, thời gian từ lúc tạo đến lần chốt đầu và lượt gọi AI quan sát |
-| POST | `/api/v1/workspace/{sme_id}/handover?mode=handover` | Dữ kiện có nguồn. Mode gồm `summary`, `changes`, `pending`, `handover` |
-| GET | `/api/v1/review/sessions/{session_id}/customer-advisory?revision_no=1&sme_id=SME0009` | Xuất đúng phiên bản từng được chốt |
+Đếm theo tags trong OpenAPI. Lõi: System 1, Consent 5, Mocks 3, Rules 3, Cashflow 4, Diagnosis 2, Stress 2, Advisory 4, Review 10. Mở rộng: Workspace access 6, Workspace 8.
+
+| Thao tác | Đầu vào và quyền | Phản hồi thành công | Lỗi chính |
+| --- | --- | --- | --- |
+| GET `/api/v1/auth/config` | Không cần phiên | 200, `login_required`, `shared_database` | — |
+| POST `/api/v1/auth/session` | JSON `username`, `password` | 200, token và `WorkspaceIdentityOut` | 401 sai thông tin, 404 sandbox, 422 dữ liệu sai |
+| DELETE `/api/v1/auth/session` | Bearer phiên cần thu hồi | 200, `signed_out` | 401 phiên không hợp lệ |
+| GET `/api/v1/auth/me` | Bearer | 200, tên, vai trò, hồ sơ và chế độ lưu trữ | 401 |
+| GET `/api/v1/auth/assignments` | Admin | 200, tài khoản RM/Reviewer và hồ sơ được giao | 401, 403 |
+| POST `/api/v1/auth/assignments` | Admin, JSON `username`, `sme_id` | 200, `assigned` | 401, 403, 404 hồ sơ/tài khoản, 422, 503 dataset |
+| GET `/api/v1/workspace/portfolio` | `offset ≥ 0` (mặc định 0), `limit 1–25` (mặc định 10) | 200, `PortfolioOut`, gồm `cases`, `next_offset` và chỉ số trang được phép đọc | 401, 422, 503 |
+| GET `/workspace/{sme_id}/scenarios` | Hồ sơ, Bearer và consent | 200, `SavedScenario[]` | 401, 403 |
+| POST `/workspace/{sme_id}/scenarios` | RM, JSON `invoice_id`, `delay_days`, `non_credit` tùy chọn | 201, `SavedScenario` với `inputs`, `result` và người lưu | 401, 403, 404, 422, 503 |
+| GET `/workspace/{sme_id}/alerts` | Hồ sơ, Bearer và consent | 200, `WorkspaceAlert[]` | 401, 403 |
+| POST `/workspace/{sme_id}/events` | RM, `kind` và trường liên quan tùy loại sự kiện | 201, `WorkspaceAlert`: bản đối chiếu, số liệu tính lại, mức độ, vốn thiếu nếu giữ số tiền cũ | 401, 403, 404, 422, 503 |
+| POST `/workspace/{sme_id}/alerts/{alert_id}/acknowledge` | RM, mã hồ sơ và cảnh báo | 200, cảnh báo kèm `resolved_by` và `resolved_at` | 401, 403, 404 |
+| GET `/workspace/{sme_id}/productivity` | Hồ sơ, Bearer và consent | 200, `ProductivityOut`, từ lúc tạo tới lần chốt đầu và số bản lưu | 401, 403 |
+| POST `/workspace/{sme_id}/handover` | Hồ sơ, Bearer và consent. `mode`: `summary`, `changes`, `pending`, `handover` | 200, `HandoverOut` với nguồn, tham chiếu, số liệu bản chốt và cờ `llm_used` | 401, 403, 404, 422, 503 |
+
+Các route rút gọn ở trên dùng tiền tố `/api/v1`. Swagger cung cấp schema đầy đủ, gồm 422 do framework kiểm tra và 503 khi không mở được dataset. Trong chế độ đăng nhập, 401 là thiếu hoặc hết hiệu lực phiên, 403 là sai phạm vi hồ sơ, vai trò hoặc consent. 403 có thể mang `detail` hoặc `ErrorResponse`. Case không có consent vẫn có thể xuất hiện với chỉ số rỗng trong danh mục đã phân công.
+
+Để mở lại bản tư vấn đã chốt, gọi `GET /api/v1/review/sessions/{session_id}/customer-advisory` với `sme_id` và `revision_no` tương ứng.
 
 `ReviewSessionOut.revisions[].snapshot` mang nhu cầu vốn, vùng đệm, phương án, chi phí, ngày trả, giả định và chứng từ từ bản lưu. `CashflowForecast.calculation` và `ProductOptionEvaluation.pricing_evidence/score_evidence` cung cấp dữ kiện tính toán.
 

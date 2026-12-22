@@ -10,6 +10,18 @@ jobs:
   backend-ci:
     name: Backend Lint & Test (Python 3.11)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: workspace
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: workspace_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U workspace -d workspace_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
       - name: Checkout repository
@@ -32,7 +44,10 @@ jobs:
       - name: Run Ruff format check
         run: ruff format --check backend tests
 
-      - name: Run Pytest suite (synthetic fixture DB via H4B_DATA_DB)
+      - name: Run Pytest suite, including PostgreSQL workspace integration
+        env:
+          H4B_REAL_DATA_DB: ${{ github.workspace }}/backend/data/working_capital.sqlite
+          H4B_TEST_POSTGRES_DSN: postgresql://workspace:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/workspace_test
         run: pytest -v
 
   frontend-ci-check:
@@ -94,6 +109,86 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 7
+
+  e2e-workspace:
+    name: Workspace E2E with PostgreSQL (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    needs: [backend-ci, frontend-ci-check]
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [sandbox, required]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: workspace
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: workspace_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U workspace -d workspace_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      H4B_DATA_DB: ${{ github.workspace }}/backend/data/working_capital.sqlite
+      H4B_APP_DATABASE_URL: postgresql://workspace:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/workspace_test
+      H4B_AUTH_MODE: ${{ matrix.mode }}
+      LLM_PROVIDER: none
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: pip install -e ".[dev]"
+      - run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run build
+        working-directory: frontend
+      - name: Seed isolated user assignments
+        if: matrix.mode == 'required'
+        run: |
+          PYTHONPATH=backend python - <<'PY'
+          from app.security.access import Assignment, Credentials, access_store
+
+          store = access_store()
+          for role in ("rm", "reviewer", "admin"):
+              username = f"fixture_{role}"
+              assert store.create_user(Credentials(username=username, password="workspace-ux-local-fixture"), role)
+              if role != "admin":
+                  assert store.assign(Assignment(username=username, sme_id="SME0009"))
+          PY
+      - name: Run authenticated role journey
+        if: matrix.mode == 'required'
+        env:
+          E2E_WORKSPACE_ROLES: "1"
+          E2E_START_SERVERS: "1"
+          E2E_FRONTEND_PREVIEW: "1"
+        run: npx playwright test workspace-roles.spec.ts --project=desktop
+        working-directory: frontend
+      - name: Run shared workspace journey
+        if: matrix.mode == 'sandbox'
+        env:
+          E2E_WORKSPACE_SHARED: "1"
+          E2E_START_SERVERS: "1"
+          E2E_FRONTEND_PREVIEW: "1"
+        run: npx playwright test workspace.spec.ts --project=desktop
+        working-directory: frontend
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: workspace-playwright-${{ matrix.mode }}
           path: |
             frontend/playwright-report
             frontend/test-results

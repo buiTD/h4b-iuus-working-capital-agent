@@ -2,6 +2,8 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -11,8 +13,11 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 
 from app.llm.budget import reserve_attempt
+from app.llm.client import LLMTimeoutError
 from app.main import create_app
+from app.review.models import ReviewSessionOut
 from app.security.access import Credentials, access_store
+from app.workspace import HandoverFact, prioritize_handover, published_handover_facts
 
 SME = "SME0009"
 INVOICE = "AR-SME0009-0055"
@@ -56,7 +61,10 @@ def workspace_clients(workspace_database):
     dataset = os.getenv("H4B_REAL_DATA_DB")
     if not dataset:
         pytest.skip("Set H4B_REAL_DATA_DB to use the official dataset.")
-    a, b = TestClient(create_app()), TestClient(create_app())
+    a, b = (
+        TestClient(create_app(db_path=Path(dataset))),
+        TestClient(create_app(db_path=Path(dataset))),
+    )
     for username, role in (
         ("fixture_rm", "rm"),
         ("fixture_reviewer", "reviewer"),
@@ -138,10 +146,10 @@ def test_workspace_role_assignment_publication_and_consent(workspace_clients):
     assert a.post(f"{session}/submit", params=grant, headers=rm, json=actor).status_code == 200
     approve = {**actor, "revision_no": 1, "confirmations": CONFIRMATIONS}
     assert b.post(f"{session}/approve", params=grant, headers=rm, json=approve).status_code == 403
-    assert (
-        b.post(f"{session}/approve", params=grant, headers=reviewer, json=approve).status_code
-        == 200
-    )
+    approved = b.post(f"{session}/approve", params=grant, headers=reviewer, json=approve)
+    assert approved.status_code == 200
+    entry = approved.json()["audit_trail"][-1]
+    assert entry["actor"] == "fixture_reviewer" and "Người duyệt đã kiểm tra" in entry["reason"]
     assert (
         a.post(
             f"{session}/publish", params=grant, headers=rm, json={**actor, "revision_no": 1}
@@ -162,6 +170,12 @@ def test_workspace_role_assignment_publication_and_consent(workspace_clients):
         f"{session}/customer-advisory", params={**grant, "revision_no": 1}, headers=reviewer
     )
     assert after.json() == before.json()
+    handover = b.post(f"/api/v1/workspace/{SME}/handover", headers=reviewer).json()
+    published = [fact for fact in handover["facts"] if fact["source"] == "history"]
+    assert published and {fact["reference"] for fact in published} == {f"{draft['session_id']}@1"}
+    assert any("5,306,000,000" in fact["text"] for fact in published)
+    assert any("Chi phí ước tính theo bản đã chốt" in fact["text"] for fact in published)
+    assert not any("100,000,000" in fact["text"] for fact in published)
     assert (
         b.get(
             f"{session}/customer-advisory", params={**grant, "revision_no": 2}, headers=reviewer
@@ -174,6 +188,7 @@ def test_workspace_role_assignment_publication_and_consent(workspace_clients):
     assert a.post(f"/api/v1/consent/{SME}/revoke", headers=rm).status_code == 200
     stale = {**rm, "X-H4B-Consent": consent.json()["consent_token"]}
     assert b.get(endpoint, headers=stale).json()["error"] == "CONSENT_REQUIRED"
+    assert b.post(f"/api/v1/workspace/{SME}/handover", headers=stale).status_code == 403
 
 
 def test_scenarios_portfolio_events_and_mock_dependencies(workspace_clients):
@@ -221,6 +236,11 @@ def test_scenarios_portfolio_events_and_mock_dependencies(workspace_clients):
         alert = response.json()
         assert alert["simulated"] is True and alert["before"]["funding_need_vnd"] == 5_306_000_000
         assert alert["funding_delta_vnd"] == alert["after"]["funding_need_vnd"] - 5_306_000_000
+        if event["kind"] == "invoice_delayed":
+            assert alert["severity"] == "critical"
+            assert alert["prior_amount_shortfall_vnd"] == 729_000_000
+            assert alert["before"]["product_id"] == alert["after"]["product_id"] == "P-MB-WC"
+            assert alert["after"]["ready"] is True
         if event["kind"] == "unexpected_expense":
             assert alert["funding_delta_vnd"] >= 900_000_000
         if event["kind"] == "document_expired":
@@ -239,10 +259,72 @@ def test_scenarios_portfolio_events_and_mock_dependencies(workspace_clients):
         snapshot = b.post(f"{path}/handover", params={"mode": mode}, headers=reviewer).json()
         assert not snapshot["llm_used"] and snapshot["facts"]
         assert all(fact["reference"] for fact in snapshot["facts"])
+        assert not any(fact["source"] == "history" for fact in snapshot["facts"])
+        if mode in {"changes", "pending", "handover"}:
+            assert any(fact["source"] == "alerts" for fact in snapshot["facts"])
     assert b.get(f"{path}/productivity", headers=rm).json()["median_elapsed_minutes"] is None
     assert a.post(f"{path}/events", json={"kind": "consent_revoked"}, headers=rm).status_code == 201
     assert b.get(f"{path}/alerts", headers=rm).status_code == 403
     assert b.get(portfolio_url, headers=rm).json()["visible_financial_cases"] == 0
+
+
+@pytest.mark.parametrize("order", [[1, 0], [0], [0, 0], None])
+def test_handover_model_prioritizes_only_verified_facts(order):
+    facts = [
+        HandoverFact(source="analysis", reference=SME, text="VND 5,306,000,000"),
+        HandoverFact(source="alerts", reference="AL-example", text="Review a simulated alert."),
+    ]
+    client = Mock(is_configured=True, model_name="stub", last_usage=None)
+    traces = Mock()
+    if order is None:
+        client.complete_json.side_effect = LLMTimeoutError("fixture timeout")
+    else:
+        client.complete_json.return_value = {"order": order}
+    result = prioritize_handover(facts, "handover", sme_id=SME, traces=traces, client=client)
+    messages = client.complete_json.call_args.args[0]
+    assert messages[1]["content"] == "handover: 0=analysis, 1=alerts"
+    accepted = order == [1, 0]
+    assert result.llm_used is accepted
+    assert result.facts == (facts[::-1] if accepted else facts)
+    assert traces.record.call_args.kwargs["status"] == (
+        "success" if accepted else "fallback_success"
+    )
+
+
+def test_published_handover_keeps_saved_delay_and_non_credit_assumptions():
+    session = ReviewSessionOut.model_validate(
+        {
+            "session_id": "session",
+            "sme_id": SME,
+            "status": "published",
+            "current_revision": 1,
+            "created_by": "rm",
+            "created_at": "2026-12-22",
+            "revisions": [
+                {
+                    "revision_id": "rev",
+                    "revision_no": 1,
+                    "note": "",
+                    "created_by": "rm",
+                    "created_at": "2026-12-22",
+                    "snapshot": {
+                        "funding_need_vnd": 5_535_000_000,
+                        "amount_vnd": 5_535_000_000,
+                        "estimated_cost_vnd": 260_000_000,
+                        "invoice_id": INVOICE,
+                        "delay_days": 14,
+                        "non_credit": {"levers": [{"lever": "von_chu", "amount_vnd": 500_000_000}]},
+                        "non_credit_actions": ["Bổ sung vốn chủ 500 triệu đồng."],
+                    },
+                }
+            ],
+        }
+    )
+    facts = published_handover_facts(session, 1, 5_306_000_000)
+    assert {fact.reference for fact in facts} == {"session@1"}
+    text = " ".join(fact.text for fact in facts)
+    assert "+229,000,000" in text and "260,000,000" in text
+    assert INVOICE in text and "14 ngày" in text and "500 triệu đồng" in text
 
 
 def test_two_workers_share_provider_budget(workspace_database):

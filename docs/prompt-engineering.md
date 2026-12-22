@@ -224,6 +224,8 @@ Client có thể gọi `analyze_case`, `diagnose_case`, `simulate_invoice_delay`
 
 ## 11. Bàn giao hồ sơ
 
+AI-assisted prioritization of verified, source-linked case facts with deterministic fallback. Stress-test hội thoại nhiều lượt là ứng dụng AI chính.
+
 Máy chủ lấy dữ kiện tài chính từ engine, bản tư vấn chốt từ audit, việc cần làm từ chứng từ và cảnh báo mô phỏng. Khi cấu hình LLM, request chỉ chứa mode, chỉ số vị trí và loại nguồn. Kết quả phải là một hoán vị đủ các vị trí ở dạng JSON `{"order":[...]}`. Nếu model chậm, vượt hạn mức, thiếu cấu hình hoặc trả sai, app dùng thứ tự theo quy tắc.
 
-Mỗi dòng hiển thị dùng nguyên văn dữ kiện do máy chủ tạo và đi kèm tham chiếu tới màn hình nguồn. Lượt dùng model ghi trace và số liệu token khi có. Giới hạn DeepSeek dùng chung với Stress-test khi hai tính năng chạy cùng cơ sở dữ liệu ứng dụng.
+Lịch sử hiển thị nhu cầu vốn theo bản đã chốt, số tiền tài trợ, chi phí, kịch bản trễ và giả định phi tín dụng có trong revision. Chênh lệch với dữ liệu gốc được máy chủ tính. Mỗi dòng hiển thị dùng nguyên văn dữ kiện do máy chủ tạo và đi kèm tham chiếu tới màn hình nguồn. Lượt dùng model ghi trace và số liệu token khi có. Giới hạn DeepSeek dùng chung với Stress-test khi hai tính năng chạy cùng cơ sở dữ liệu ứng dụng.

@@ -82,6 +82,7 @@ class WorkspaceAlert(BaseModel):
     before: ReviewSnapshot | None = None
     after: ReviewSnapshot | None = None
     funding_delta_vnd: int | None = None
+    prior_amount_shortfall_vnd: int | None = None
     cost_delta_vnd: int | None = None
     resolved_by: str | None = None
     resolved_at: str | None = None
@@ -337,7 +338,15 @@ def monitor(
     still_eligible = next(
         (o for o in result.ranked_options if o.ma_san_pham == before.product_id), None
     )
-    if before.product_id and still_eligible is None:
+    if before.ready and before.amount_vnd is not None and after.funding_need_vnd is not None:
+        old_shortfall = max(0, (before.funding_need_vnd or 0) - before.amount_vnd)
+        new_shortfall = max(0, after.funding_need_vnd - before.amount_vnd)
+        if new_shortfall > old_shortfall:
+            alert.prior_amount_shortfall_vnd = new_shortfall
+    if alert.prior_amount_shortfall_vnd is not None:
+        alert.severity = "critical"
+        alert.explanation = "Số tiền theo phương án cũ không còn đáp ứng nhu cầu vốn."
+    elif before.product_id and still_eligible is None:
         alert.severity, alert.explanation = "high", "Phương án cũ không còn đạt điều kiện."
     elif before.ready and still_eligible and (not still_eligible.ready or after.product_id is None):
         alert.severity, alert.explanation = (
@@ -357,6 +366,33 @@ def monitor(
     else:
         alert.severity, alert.explanation = "low", "Đã đối chiếu, chưa thấy thay đổi trọng yếu."
     return alert
+
+
+def published_handover_facts(
+    session: ReviewSessionOut, revision_no: int, baseline_need: int
+) -> list[HandoverFact]:
+    snapshot = next(r.snapshot for r in session.revisions if r.revision_no == revision_no)
+    reference = f"{session.session_id}@{revision_no}"
+    text = [f"Bản tư vấn đã gửi gần nhất là phiên bản {revision_no}."]
+    if snapshot.funding_need_vnd is not None:
+        delta = snapshot.funding_need_vnd - baseline_need
+        text.append(
+            f"Nhu cầu vốn theo bản đã chốt: {snapshot.funding_need_vnd:,} đ "
+            f"(chênh {delta:+,} đ so với dữ liệu gốc)."
+        )
+    if snapshot.amount_vnd is not None:
+        text.append(f"Số tiền tài trợ đã chốt: {snapshot.amount_vnd:,} đ.")
+    if snapshot.estimated_cost_vnd is not None:
+        text.append(f"Chi phí ước tính theo bản đã chốt: {snapshot.estimated_cost_vnd:,} đ.")
+    if snapshot.invoice_id and snapshot.delay_days:
+        text.append(
+            f"Kịch bản đã chốt: hóa đơn {snapshot.invoice_id} thu chậm {snapshot.delay_days} ngày."
+        )
+    if snapshot.non_credit and snapshot.non_credit_actions:
+        text.extend(
+            f"Giả định phi tín dụng đã chốt: {action}" for action in snapshot.non_credit_actions
+        )
+    return [HandoverFact(source="history", reference=reference, text=item) for item in text]
 
 
 def prioritize_handover(

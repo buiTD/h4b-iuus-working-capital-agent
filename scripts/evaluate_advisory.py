@@ -1,4 +1,4 @@
-"""Measure advisory routing and numeric parity on synthetic competition case SME0009."""
+"""Measure advisory routing on SME0009 with a sandbox or an assigned test RM."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from time import perf_counter, sleep
 from typing import Any
 
 import httpx
+from workspace_auth import workspace_headers
 
 SME = "SME0009"
 
@@ -123,7 +124,9 @@ def main() -> None:
     parser.add_argument("--interval", type=float, default=0.0)
     args = parser.parse_args()
     with httpx.Client(base_url=args.base.rstrip("/"), timeout=60) as client:
-        print(json.dumps(evaluate(client, args.interval), ensure_ascii=True, indent=2))
+        with workspace_headers(client, "rm") as roles:
+            client.headers.update(roles["rm"])
+            print(json.dumps(evaluate(client, args.interval), ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":

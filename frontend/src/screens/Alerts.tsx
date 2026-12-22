@@ -169,6 +169,10 @@ export default function Alerts({ smeId, canManage, target, onHistory, onRevoke, 
       <p>{active.explanation}</p>
       {active.before && active.after && <>
         <p className="small muted">Chênh nhu cầu vốn <Money value={active.funding_delta_vnd} /> · Chênh chi phí <Money value={active.cost_delta_vnd} /></p>
+        {active.prior_amount_shortfall_vnd != null && <p>
+          <strong>Vốn còn thiếu nếu giữ số tiền cũ <Money value={active.prior_amount_shortfall_vnd} /></strong>
+          {active.after.ready && <>. Có phương án đã tính lại để RM xem xét.</>}
+        </p>}
         <SnapshotComparison left={active.before} right={active.after} labels={[active.baseline_session ? "Bản đã chốt" : "Dữ liệu gốc", "Sau mô phỏng"]} />
       </>}
       {active.resolved_at && <p className="muted small">Đã xác nhận bởi {active.resolved_by} · {fmtDate(active.resolved_at)}</p>}
