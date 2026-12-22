@@ -49,21 +49,26 @@ export default function Alerts({ smeId, canManage, target, onHistory, onRevoke, 
   const [document, setDocument] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const guard = useRequestGuard();
 
   useEffect(() => {
-    let mounted = true;
-    void api.workspaceAlerts(smeId).then((alerts) => {
-      if (!mounted) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    setItems([]);
+    setActive(null);
+    void api.workspaceAlerts(smeId, controller.signal).then((alerts) => {
+      if (controller.signal.aborted) return;
       setItems(alerts);
       setActive(alerts.find(({ alert_id }) => alert_id === target) ?? null);
-    }).catch((failure: unknown) => { if (mounted) setError(failure); })
-      .finally(() => { if (mounted) setLoading(false); });
-    return () => { mounted = false; guard.cancel(); };
-  }, [smeId, target, guard.cancel]);
+    }).catch((failure: unknown) => { if (!controller.signal.aborted) setError(failure); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => { controller.abort(); guard.cancel(); };
+  }, [smeId, target, refresh, guard.cancel]);
 
   const openForm = async () => {
     setError(null);
@@ -118,10 +123,15 @@ export default function Alerts({ smeId, canManage, target, onHistory, onRevoke, 
   const visible = items.filter((alert) => showResolved || !alert.resolved_at);
   return <section className="screen">
     <header className="screen-header"><div><h2>Cảnh báo thay đổi</h2>
-      <p className="muted">Mô phỏng sự kiện trên hồ sơ, xem kết quả trước và sau khi tính lại theo quy tắc.</p></div>
-      {canManage && <button type="button" onClick={() => void openForm()}>Mô phỏng sự kiện</button>}</header>
-    {error !== null && !form && !active && <ErrorNotice error={error} />}
-    {loading && <Spinner label="Đang tải cảnh báo…" />}
+      <p className="muted">{canManage ? "Mô phỏng sự kiện và xem chênh lệch dòng tiền của hồ sơ." : "Xem các thay đổi có thể ảnh hưởng đến bản tư vấn đang duyệt."}</p></div>
+      {canManage && <button type="button" disabled={loading} onClick={() => void openForm()}>Mô phỏng sự kiện</button>}</header>
+    {error !== null && !form && !active && <div className="card"><ErrorNotice error={error} />
+      <button type="button" className="btn-secondary" onClick={() => setRefresh((value) => value + 1)}>Tải lại cảnh báo</button>
+    </div>}
+    {loading && <div className="card workspace-load-panel" aria-busy="true">
+      <Spinner label="Đang tải cảnh báo…" />
+      <div className="workspace-loading-rows" aria-hidden="true"><span /><span /></div>
+    </div>}
     <label className="inline-check"><input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.target.checked)} /> Hiện cảnh báo đã xử lý</label>
     {!loading && error === null && !visible.length && <EmptyState title="Chưa có cảnh báo cần xem" />}
     {visible.map((alert) => <article className="card workspace-alert" key={alert.alert_id}>

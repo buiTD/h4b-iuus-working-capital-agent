@@ -67,6 +67,12 @@ def workspace_clients(workspace_database):
     for username in ("fixture_rm", "fixture_reviewer", "fixture_admin"):
         login = a.post("/api/v1/auth/session", json={"username": username, "password": PASSWORD})
         assert login.status_code == 200, login.text
+        assert login.json()["identity"] == {
+            "username": username,
+            "role": username.removeprefix("fixture_"),
+            "cases": [],
+            "workspace_storage": "shared" if workspace_database.startswith("postgres") else "local",
+        }
         tokens[username] = {"Authorization": f"Bearer {login.json()['token']}"}
     rm, reviewer, admin = (
         tokens[name] for name in ("fixture_rm", "fixture_reviewer", "fixture_admin")
@@ -84,6 +90,13 @@ def test_workspace_role_assignment_publication_and_consent(workspace_clients):
     grant = {"sme_id": SME}
     endpoint = f"/api/v1/cashflow/analyze/{SME}"
     assert a.get("/api/v1/auth/me").status_code == 401
+    assert a.get("/api/v1/auth/me", headers=rm).json()["cases"] == [SME]
+    assert a.get("/api/v1/auth/assignments", headers=rm).status_code == 403
+    assert a.get("/api/v1/auth/assignments", headers=reviewer).status_code == 403
+    assert a.get("/api/v1/auth/assignments", headers=admin).json() == [
+        {"username": "fixture_reviewer", "role": "reviewer", "cases": [SME]},
+        {"username": "fixture_rm", "role": "rm", "cases": [SME]},
+    ]
     assert (
         a.post(
             "/api/v1/auth/session", json={"username": "fixture_rm", "password": "wrong"}
@@ -156,6 +169,7 @@ def test_workspace_role_assignment_publication_and_consent(workspace_clients):
         == 409
     )
     assert a.delete("/api/v1/auth/session", headers=reviewer).status_code == 200
+    assert b.delete("/api/v1/auth/session", headers=reviewer).status_code == 401
     assert b.get(endpoint, headers=reviewer).status_code == 401
     assert a.post(f"/api/v1/consent/{SME}/revoke", headers=rm).status_code == 200
     stale = {**rm, "X-H4B-Consent": consent.json()["consent_token"]}

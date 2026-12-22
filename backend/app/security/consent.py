@@ -226,19 +226,32 @@ class ConsentStore:
     def list_consents(self, sme_id: str) -> list[ConsentRecord]:
         """Return all consent records belonging strictly to sme_id."""
         normalized = sme_id.strip()
+        return self.consents_for([normalized])[normalized]
+
+    def consents_for(self, sme_ids: list[str]) -> dict[str, list[ConsentRecord]]:
+        """Read a page of cases together while preserving each case's consent history."""
+        records: dict[str, list[ConsentRecord]] = {sme_id: [] for sme_id in sme_ids}
+        if not records:
+            return records
+        parameters = ", ".join("?" for _ in records)
         with self._db.transaction() as conn:
             rows = conn.execute(
-                "SELECT payload, revoked_at_utc FROM consent_records WHERE sme_id = ? ORDER BY seq",
-                (normalized,),
+                "SELECT sme_id, payload, revoked_at_utc FROM consent_records "
+                f"WHERE sme_id IN ({parameters}) ORDER BY seq",
+                tuple(records),
             ).fetchall()
-        local = [
-            ConsentRecord.model_validate_json(payload).model_copy(
-                update={"revoked": revoked is not None}
+        for sme_id, payload, revoked in rows:
+            records[sme_id].append(
+                ConsentRecord.model_validate_json(payload).model_copy(
+                    update={"revoked": revoked is not None}
+                )
             )
-            for payload, revoked in rows
-        ]
         if shared_database(self._db.location):
-            return local
+            return records
+        return {sme_id: self._merge_presented(sme_id, local) for sme_id, local in records.items()}
+
+    @staticmethod
+    def _merge_presented(normalized: str, local: list[ConsentRecord]) -> list[ConsentRecord]:
         known = {record.consent_id: record for record in local}
         token_mode = consent_mode() == "token"
         merged = [record for record in local if record.revoked or not token_mode]

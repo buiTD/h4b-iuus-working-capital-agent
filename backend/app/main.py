@@ -56,9 +56,13 @@ from app.rules.models import (
 )
 from app.runtime_db import application_database_location, shared_database
 from app.security.access import (
+    DEMO_CASES,
+    AssignedAccount,
     Assignment,
     Credentials,
     Identity,
+    WorkspaceIdentityOut,
+    WorkspaceLoginOut,
     access_store,
     action_actor,
     assigned_cases,
@@ -66,6 +70,7 @@ from app.security.access import (
     bearer_token,
     require_case_access,
     require_identity,
+    sign_in_required,
 )
 from app.security.consent import (
     ALL_CONSENT_SCOPES,
@@ -105,6 +110,23 @@ from app.workspace import (
 )
 
 logger = logging.getLogger("h4b_wc_agent")
+
+
+def workspace_identity_out(identity: Identity | None) -> WorkspaceIdentityOut:
+    return WorkspaceIdentityOut(
+        username=identity.username if identity else "sandbox",
+        role=identity.role if identity else "sandbox",
+        cases=list(identity.cases) if identity else list(DEMO_CASES),
+        workspace_storage="shared"
+        if shared_database()
+        else ("temporary" if consent_mode() == "token" else "local"),
+    )
+
+
+def require_workspace_admin(request: Request) -> None:
+    identity: Identity | None = getattr(request.state, "identity", None)
+    if identity is None or identity.role != "admin":
+        raise HTTPException(403, "Chỉ quản trị viên được quản lý phân công hồ sơ.")
 
 
 @lru_cache(maxsize=8)
@@ -440,35 +462,31 @@ def create_app(
         return {"login_required": auth_required(), "shared_database": shared_database()}
 
     @application.post("/api/v1/auth/session", tags=["workspace access"])
-    def workspace_login(credentials: Credentials) -> dict[str, str]:
+    def workspace_login(credentials: Credentials) -> WorkspaceLoginOut:
         if not auth_required():
             raise HTTPException(404, "Workspace đang ở chế độ mô phỏng.")
-        token = access_store().login(credentials)
-        if token is None:
+        session = access_store().login(credentials)
+        if session is None:
             raise HTTPException(401, "Sai tên tài khoản hoặc mật khẩu.")
-        return {"token": token}
+        token, identity = session
+        return WorkspaceLoginOut(token=token, identity=workspace_identity_out(identity))
 
     @application.delete("/api/v1/auth/session", tags=["workspace access"])
     def workspace_logout(request: Request) -> dict[str, bool]:
         if auth_required():
-            access_store().logout(bearer_token(request))
+            token = bearer_token(request)
+            if not token or not access_store().logout(token):
+                raise sign_in_required()
         return {"signed_out": True}
 
     @application.get("/api/v1/auth/me", tags=["workspace access"])
-    def workspace_identity(request: Request) -> dict[str, Any]:
-        identity: Identity | None = getattr(request.state, "identity", None)
-        return {
-            "username": identity.username if identity else "sandbox",
-            "role": identity.role if identity else "sandbox",
-            "cases": assigned_cases(request),
-            "workspace_storage": (
-                "shared"
-                if shared_database()
-                else "temporary"
-                if consent_mode() == "token"
-                else "local"
-            ),
-        }
+    def workspace_identity(request: Request) -> WorkspaceIdentityOut:
+        return workspace_identity_out(getattr(request.state, "identity", None))
+
+    @application.get("/api/v1/auth/assignments", tags=["workspace access"])
+    def workspace_assignments(request: Request) -> list[AssignedAccount]:
+        require_workspace_admin(request)
+        return access_store().assignments()
 
     @application.post("/api/v1/auth/assignments", tags=["workspace access"])
     def workspace_assign(
@@ -476,9 +494,7 @@ def create_app(
         request: Request,
         resolved_db: Annotated[Path, Depends(get_db_path)],
     ) -> dict[str, bool]:
-        identity: Identity | None = getattr(request.state, "identity", None)
-        if identity is None or identity.role != "admin":
-            raise HTTPException(403, "Chỉ quản trị viên được phân công hồ sơ.")
+        require_workspace_admin(request)
         AppendixARuleEngine(resolved_db).load_case(assignment.sme_id)
         if not access_store().assign(assignment):
             raise HTTPException(404, "Không tìm thấy tài khoản RM hoặc Reviewer.")
@@ -1428,23 +1444,36 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=25)] = 10,
     ) -> PortfolioOut:
         cases = assigned_cases(request)
-        rows: list[PortfolioCase] = []
-        for sme_id in cases[offset : offset + limit]:
-            row = PortfolioCase(sme_id=sme_id)
-            rows.append(row)
+        page_cases = cases[offset : offset + limit]
+        consents = active_store.consents_for(page_cases)
+        required_scopes = set(ALL_CONSENT_SCOPES)
+        rows = [
+            PortfolioCase(
+                sme_id=sme_id,
+                consented=required_scopes.issubset(
+                    scope
+                    for record in consents[sme_id]
+                    if not record.revoked
+                    for scope in record.scopes
+                ),
+            )
+            for sme_id in page_cases
+        ]
+        readable = [row.sme_id for row in rows if row.consented]
+        pending = get_review_store(request).pending_review_cases(readable) if readable else set()
+        alerts = get_workspace_store().unresolved_counts(readable) if readable else {}
+        dataset_revision = resolved_db.stat().st_mtime_ns
+        for row in rows:
+            if not row.consented:
+                continue
             try:
-                require_consents(active_store, sme_id, ALL_CONSENT_SCOPES)
-                row.consented = True
-                stat = resolved_db.stat()
-                baseline = portfolio_baseline(resolved_db, stat.st_mtime_ns, sme_id)
+                baseline = portfolio_baseline(resolved_db, dataset_revision, row.sme_id)
                 row.funding_need_vnd = baseline.funding_need_vnd
                 row.shortage_within_30_days = baseline.shortage_within_30_days
                 row.missing_documents = baseline.missing_documents
                 row.repayment_warning = baseline.repayment_warning
-                row.awaiting_review = get_review_store(request).has_pending_review(sme_id)
-                row.open_alerts = get_workspace_store().unresolved_count(sme_id)
-            except ConsentRequiredError:
-                continue
+                row.awaiting_review = row.sme_id in pending
+                row.open_alerts = alerts.get(row.sme_id, 0)
             except (SMENotFoundError, ValueError):
                 row.unavailable = True
         return PortfolioOut(

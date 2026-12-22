@@ -65,11 +65,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
-                  "title": "Response Workspace Login Api V1 Auth Session Post"
+                  "$ref": "#/components/schemas/WorkspaceLoginOut"
                 }
               }
             }
@@ -154,9 +150,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Workspace Identity Api V1 Auth Me Get"
+                  "$ref": "#/components/schemas/WorkspaceIdentityOut"
                 }
               }
             }
@@ -185,6 +179,49 @@
       }
     },
     "/api/v1/auth/assignments": {
+      "get": {
+        "tags": [
+          "workspace access"
+        ],
+        "summary": "Workspace Assignments",
+        "operationId": "workspace_assignments_api_v1_auth_assignments_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AssignedAccount"
+                  },
+                  "type": "array",
+                  "title": "Response Workspace Assignments Api V1 Auth Assignments Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."
+          }
+        },
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          },
+          {}
+        ]
+      },
       "post": {
         "tags": [
           "workspace access"
@@ -4945,6 +4982,35 @@
         ],
         "title": "AffectedRepaymentSource",
         "description": "Repayment source impacted by delaying an inflow invoice or order."
+      },
+      "AssignedAccount": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "rm",
+              "reviewer"
+            ],
+            "title": "Role"
+          },
+          "cases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cases"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "role"
+        ],
+        "title": "AssignedAccount"
       },
       "Assignment": {
         "properties": {
@@ -10096,6 +10162,72 @@
           "explanation"
         ],
         "title": "WorkspaceAlert"
+      },
+      "WorkspaceIdentityOut": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "rm",
+                  "reviewer",
+                  "admin"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "sandbox"
+              }
+            ],
+            "title": "Role"
+          },
+          "cases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cases"
+          },
+          "workspace_storage": {
+            "type": "string",
+            "enum": [
+              "shared",
+              "temporary",
+              "local"
+            ],
+            "title": "Workspace Storage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "role",
+          "cases",
+          "workspace_storage"
+        ],
+        "title": "WorkspaceIdentityOut"
+      },
+      "WorkspaceLoginOut": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/WorkspaceIdentityOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token",
+          "identity"
+        ],
+        "title": "WorkspaceLoginOut"
       },
       "ErrorResponse": {
         "title": "ErrorResponse",

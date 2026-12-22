@@ -473,6 +473,11 @@ export type WorkspaceIdentity = {
   username: string; role: "sandbox" | "rm" | "reviewer" | "admin"; cases: string[];
   workspace_storage: "shared" | "temporary" | "local";
 };
+export interface AssignedAccount {
+  username: string;
+  role: "rm" | "reviewer";
+  cases: string[];
+}
 export type PortfolioCase = {
   sme_id: string; consented: boolean; funding_need_vnd: number | null; unavailable: boolean;
   shortage_within_30_days: boolean | null; awaiting_review: boolean | null;
@@ -641,8 +646,8 @@ function stateHeaders(path: string, smeId: string): Record<string, string> {
   const headers: Record<string, string> = {};
   const consent = smeId ? consentToken(smeId) : null;
   if (consent) headers[CONSENT_HEADER] = consent;
-  const signIn = storageGet(SIGN_IN_KEY);
-  if (signIn) headers.Authorization = `Bearer ${signIn}`;
+  const authorization = currentAuthorization();
+  if (authorization) headers.Authorization = authorization;
   if (path.includes("/review/sessions/")) {
     const states = readReviewStates();
     const sessionId = /\/review\/sessions\/([^/?]+)/.exec(path)?.[1];
@@ -651,6 +656,11 @@ function stateHeaders(path: string, smeId: string): Record<string, string> {
     if (present.length) headers[REVIEW_STATE_HEADER] = present.join(",");
   }
   return headers;
+}
+
+function currentAuthorization() {
+  const token = storageGet(SIGN_IN_KEY);
+  return token ? `Bearer ${token}` : null;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -679,21 +689,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       // The token is expired/revoked or the instance restarted: let the app ask again.
       const target = (smeId || requestedCase).toUpperCase();
       // A late response belongs to the token sent with that request, not a newer grant.
-      if (target && consentToken(target) === headers.get(CONSENT_HEADER)) {
+      if (target && consentToken(target) === headers.get(CONSENT_HEADER)
+        && headers.get("Authorization") === currentAuthorization()) {
         forgetConsent(target);
         window.dispatchEvent(new CustomEvent(CONSENT_REQUIRED_EVENT, { detail: { smeId: target } }));
       }
     }
     if (res.status === 401 && path !== "/api/v1/auth/session"
-      && headers.get("Authorization") === (storageGet(SIGN_IN_KEY) ? `Bearer ${storageGet(SIGN_IN_KEY)}` : null)) {
+      && headers.get("Authorization") === currentAuthorization()) {
       forgetSignIn();
       window.dispatchEvent(new Event(SIGN_IN_REQUIRED_EVENT));
     }
     throw new ApiError(res.status, code, detail, reasonCode);
   }
   const data = (await res.json()) as T;
-  if (Array.isArray(data)) data.forEach((item) => item && typeof item === "object" && rememberReviewState(item));
-  else if (data && typeof data === "object") rememberReviewState(data as Record<string, unknown>);
+  if (headers.get("Authorization") === currentAuthorization()) {
+    if (Array.isArray(data)) data.forEach((item) => item && typeof item === "object" && rememberReviewState(item));
+    else if (data && typeof data === "object") rememberReviewState(data as Record<string, unknown>);
+  }
   return data;
 }
 
@@ -722,24 +735,31 @@ export const api = {
   authConfig: () => request<{ login_required: boolean; shared_database: boolean }>("/api/v1/auth/config"),
   identity: () => request<WorkspaceIdentity>("/api/v1/auth/me"),
   login: async (username: string, password: string) => {
-    const response = await request<{ token: string }>("/api/v1/auth/session", {
+    const response = await request<{ token: string; identity?: WorkspaceIdentity }>("/api/v1/auth/session", {
       method: "POST", body: JSON.stringify({ username, password }),
     });
     storageSet(SIGN_IN_KEY, response.token);
-    return request<WorkspaceIdentity>("/api/v1/auth/me");
+    return response.identity ?? request<WorkspaceIdentity>("/api/v1/auth/me");
   },
   logout: async () => {
-    await request("/api/v1/auth/session", { method: "DELETE" });
+    const response = request("/api/v1/auth/session", {
+      method: "DELETE", keepalive: true, signal: AbortSignal.timeout(8_000),
+    });
     forgetSignIn();
+    try { await response; }
+    catch (failure) {
+      if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
+    }
   },
+  assignments: () => request<AssignedAccount[]>("/api/v1/auth/assignments", { cache: "no-store" }),
   assign: (username: string, sme_id: string) =>
     request<{ assigned: boolean }>("/api/v1/auth/assignments", {
       method: "POST", body: JSON.stringify({ username, sme_id }),
     }),
-  portfolio: (offset: number, caseIds: readonly string[]) => {
+  portfolio: (offset: number, caseIds: readonly string[], signal?: AbortSignal) => {
     const tokens = caseIds.slice(offset, offset + 8).map(consentToken).filter(Boolean).join(",");
     return request<PortfolioData>(`/api/v1/workspace/portfolio?limit=8&offset=${offset}`, {
-      headers: { [CONSENT_HEADER]: tokens },
+      headers: { [CONSENT_HEADER]: tokens }, signal,
     });
   },
   savedScenarios: (smeId: string) => request<SavedScenario[]>(`/api/v1/workspace/${smeId}/scenarios`),
@@ -747,7 +767,8 @@ export const api = {
     request<SavedScenario>(`/api/v1/workspace/${smeId}/scenarios`, {
       method: "POST", body: JSON.stringify(inputs),
     }),
-  workspaceAlerts: (smeId: string) => request<WorkspaceAlert[]>(`/api/v1/workspace/${smeId}/alerts`),
+  workspaceAlerts: (smeId: string, signal?: AbortSignal) =>
+    request<WorkspaceAlert[]>(`/api/v1/workspace/${smeId}/alerts`, { signal }),
   simulateEvent: (smeId: string, event: MonitoringEvent) =>
     request<WorkspaceAlert>(`/api/v1/workspace/${smeId}/events`, {
       method: "POST", body: JSON.stringify(event),

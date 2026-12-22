@@ -215,15 +215,17 @@ class WorkspaceStore:
             for row in rows
         ]
 
-    def unresolved_count(self, sme_id: str) -> int:
+    def unresolved_counts(self, sme_ids: list[str]) -> dict[str, int]:
+        if not sme_ids:
+            return {}
+        parameters = ", ".join("?" for _ in sme_ids)
         with self._db.transaction() as conn:
-            return int(
-                conn.execute(
-                    "SELECT COUNT(*) AS total FROM workspace_alerts "
-                    "WHERE sme_id = ? AND resolved_at IS NULL",
-                    (sme_id,),
-                ).fetchone()["total"]
-            )
+            rows = conn.execute(
+                "SELECT sme_id, COUNT(*) AS total FROM workspace_alerts "
+                f"WHERE sme_id IN ({parameters}) AND resolved_at IS NULL GROUP BY sme_id",
+                tuple(sme_ids),
+            ).fetchall()
+        return {row["sme_id"]: int(row["total"]) for row in rows}
 
     def acknowledge(self, sme_id: str, alert_id: str, actor: str) -> WorkspaceAlert | None:
         with self._db.transaction() as conn:

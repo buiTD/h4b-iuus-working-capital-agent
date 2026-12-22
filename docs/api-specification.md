@@ -607,9 +607,9 @@ Chế độ `H4B_AUTH_MODE=required` xác thực Bearer token. Mọi thao tác t
 | HTTP | Route | Kết quả hoặc hành động |
 | --- | --- | --- |
 | GET | `/api/v1/auth/config` | Chế độ đăng nhập và trạng thái cấu hình DB dùng chung |
-| POST / DELETE | `/api/v1/auth/session` | Đăng nhập nhận token 8 giờ / thu hồi phiên |
+| POST / DELETE | `/api/v1/auth/session` | Đăng nhập nhận token 8 giờ và `identity` với vai trò, hồ sơ và nơi lưu trạng thái / thu hồi phiên bằng Bearer token |
 | GET | `/api/v1/auth/me` | Vai trò, hồ sơ được giao và chế độ lưu trữ |
-| POST | `/api/v1/auth/assignments` | Admin gán tài khoản RM/Reviewer với SME |
+| GET / POST | `/api/v1/auth/assignments` | Admin xem tài khoản RM và người duyệt cùng hồ sơ được giao / phân công hồ sơ |
 | GET | `/api/v1/workspace/portfolio?offset=0&limit=8` | Hồ sơ được giao và chỉ số có dữ liệu trên trang |
 | GET / POST | `/api/v1/workspace/{sme_id}/scenarios` | Tải kịch bản đã lưu / chạy lại và lưu theo giả định |
 | GET | `/api/v1/workspace/{sme_id}/alerts` | Cảnh báo đã đối chiếu |
