@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from app.cashflow.models import CaseCashflowAnalysis
 from app.diagnosis.models import DiagnosisReport, OptimizeLeverRequest
-from app.formatting import fmt_int
+from app.formatting import fmt_vnd_short
 from app.llm.guardrails import (
     extract_invoice_tokens,
     extract_raw_delay_days_from_text,
@@ -50,6 +51,9 @@ _OPTIMIZE_HINTS = (
 _FOLLOW_UP_HINTS = ("tang len", "giam xuong", "doi sang", "doi thanh", "khoan nay", "hoa don nay")
 
 
+_SHORT_FOLLOW_UP = re.compile(r"^(?:con\s+)?\d{1,3}\s+ngay(?:\s+thi sao)?[?.\s]*$")
+
+
 def requests_root_cause(message: str) -> bool:
     """Recognize an explicit request for diagnosis alongside a simulation."""
     text = normalize_vietnamese(message)
@@ -69,6 +73,7 @@ def parse_rm_question(
     suffix = re.search(r"\bhoa don\s+(?:so\s+)?(\d{2,6})\b", lowered)
     follow_up = context is not None and (
         any(hint in lowered for hint in _FOLLOW_UP_HINTS)
+        or _SHORT_FOLLOW_UP.fullmatch(lowered.strip()) is not None
         or (context.delay_days is None and delay_days is not None)
     )
     if _STRESS_HINT.search(lowered) or (
@@ -195,110 +200,84 @@ def build_suggested_scenarios(analysis: CaseCashflowAnalysis) -> list[SuggestedS
 
 
 def narrate_analysis(analysis: CaseCashflowAnalysis) -> str:
-    """Render the deterministic analysis into a Vietnamese narrative for the RM."""
-    flow = analysis.forecast
-    lines = [
-        f"Quyết định đề xuất: {analysis.decision}.",
-        (
-            f"Nhu cầu vốn 26 tuần: {fmt_int(flow.funding_need_26w_vnd)} VND "
-            f"(13 tuần đầu: {fmt_int(flow.funding_need_13w_vnd)} VND); "
-            f"mức an toàn {fmt_int(flow.safety_buffer_vnd)} VND; "
-            f"đáy số dư {fmt_int(flow.lowest_balance_vnd)} VND tại tuần {flow.lowest_week}."
-        ),
-    ]
-    if analysis.top_option:
-        top = analysis.top_option
-        sources = ", ".join(
-            f"{s.record_id} ({fmt_int(s.amount_vnd)} VND, {s.expected_date})"
-            for s in top.repayment_sources[:3]
-        )
-        lines.append(
-            f"Phương án dẫn đầu: {top.ma_san_pham} — {fmt_int(top.amount_vnd)} VND, "
-            f"chi phí ước tính {fmt_int(top.estimated_cost_vnd or 0)} VND. "
-            f"Nguồn trả nợ: {sources or 'chưa xác định'}."
-        )
-    if analysis.vpbank_alternative:
-        alt = analysis.vpbank_alternative
-        lines.append(f"Phương án VPBank gần nhất: {alt.ma_san_pham}. {alt.reason_gap}")
+    """Answer with the case recommendation and the evidence behind it."""
+    headline = {
+        "conditional_financing": "Có thể cân nhắc vay nếu xác minh được nguồn trả và hồ sơ.",
+        "defer_and_restructure": "Nên xử lý lại dòng tiền trước khi cân nhắc vay.",
+        "do_not_borrow_structural": "Chưa nên vay vì hoạt động kinh doanh đang thiếu tiền kéo dài.",
+        "no_action": "Dự báo hiện tại chưa cho thấy nhu cầu vay thêm.",
+        "monitor_buffer": "Nên theo dõi số dư so với mức dự phòng trước khi quyết định vay.",
+        "partial_financing": "Khoản vay khả thi chỉ bù được một phần nhu cầu vốn.",
+        "no_feasible_credit": "Chưa có phương án vay khả thi cho hồ sơ này.",
+    }.get(analysis.decision, "Cần đối chiếu thêm dòng tiền và nguồn trả trước khi quyết định vay.")
+    need = fmt_vnd_short(analysis.forecast.funding_need_26w_vnd)
+    lines = [f"{headline} Nhu cầu vốn dự kiến trong 26 tuần là {need}."]
+    top = analysis.top_option
+    if top and analysis.decision in {"conditional_financing", "partial_financing"}:
+        amount = fmt_vnd_short(top.amount_vnd)
+        option = f"{top.ten_san_pham} ({top.ma_san_pham}) đang xếp đầu với {amount}."
+        if top.estimated_cost_vnd is not None:
+            option += f" Chi phí ước tính {fmt_vnd_short(top.estimated_cost_vnd)}."
+        if top.repayment_sources:
+            source = top.repayment_sources[0]
+            receipt = fmt_vnd_short(source.amount_vnd)
+            option += f" Một nguồn trả dự kiến là {source.record_id} ({receipt})."
+        lines.append(option)
     if analysis.missing_credit_docs:
-        lines.append("Hồ sơ còn thiếu: " + "; ".join(analysis.missing_credit_docs))
-    return "\n".join(lines)
+        lines.append("Hồ sơ còn thiếu " + ", ".join(analysis.missing_credit_docs) + ".")
+    return "\n\n".join(lines)
 
 
 def narrate_diagnosis(report: DiagnosisReport) -> str:
-    """Render diagnosis findings and non-credit levers into a narrative."""
-    lines = ["Kết quả chẩn đoán nguyên nhân thiếu tiền:"]
-    for finding in report.findings:
-        lines.append(f"- [{finding.severity}] {finding.title}: {finding.detail}")
+    """Summarize the strongest findings and relevant non-credit options."""
+    severity = {"critical": 0, "warning": 1, "info": 2}
+    findings = sorted(report.findings, key=lambda finding: severity.get(finding.severity, 3))
+    lines = [finding.detail for finding in findings[:2]]
     if report.levers:
-        lines.append("Đòn bẩy phi tín dụng đề xuất:")
-        for lever in report.levers:
-            lines.append(f"- {lever.title}: {lever.description}")
-    return "\n".join(lines)
+        choices = ", ".join(lever.title.lower() for lever in report.levers[:2])
+        lines.append(f"Để giảm nhu cầu vay, có thể thử {choices}.")
+    return "\n\n".join(lines) or "Chưa có thêm yếu tố nổi bật cần lưu ý trong dự báo."
 
 
 def narrate_stress_result(result: StressTestResponse) -> str:
-    """Render the before/after stress comparison, affected sources, and levers."""
+    """Lead with the simulated impact and keep the evidence in later paragraphs."""
     sc = result.scenario
-    lines = [
-        (
-            f"Kịch bản: {sc.invoice_id} chậm {sc.delay_days} ngày "
-            f"({sc.original_date} → {sc.revised_date})."
-        ),
-        (
-            f"Đáy số dư trước stress: {fmt_int(sc.base_lowest_balance_vnd)} VND; "
-            f"sau stress: {fmt_int(result.stressed_analysis.forecast.lowest_balance_vnd)} VND."
-        ),
-    ]
-    if result.comparison is not None:
-        comp = result.comparison
-        lines.append(
-            f"Nhu cầu vốn 26 tuần: {fmt_int(comp.baseline_funding_need_26w_vnd)} VND → "
-            f"{fmt_int(comp.stressed_funding_need_26w_vnd)} VND "
-            f"(chênh lệch {comp.funding_need_26w_delta_vnd:+,} VND); "
-            f"tuần âm đầu tiên: {comp.baseline_first_negative_week or 'không'} → "
-            f"{comp.stressed_first_negative_week or 'không'}."
-        )
-    status_text = {
-        "broken": "Phương án gốc không còn đáp ứng trong kịch bản này.",
-        "safe": "Phương án gốc vẫn đáp ứng theo mô phỏng số dư cuối tuần.",
-        "no_baseline_plan": "Hồ sơ gốc chưa có phương án vay khả thi.",
-        "insufficient_evidence": "Khoản thu vượt tuần 26, cần thêm dữ liệu để đánh giá nguồn trả.",
-        "not_applicable": "Hồ sơ gốc không khuyến nghị vay.",
-    }
-    lines.append(status_text[result.repayment_status])
+    status = {
+        "broken": "Phương án vay ban đầu không còn đáp ứng nhu cầu trong kịch bản này.",
+        "safe": "Phương án vay ban đầu vẫn đáp ứng theo dự báo số dư cuối tuần.",
+        "no_baseline_plan": "Hồ sơ ban đầu chưa có phương án vay khả thi.",
+        "insufficient_evidence": "Cần thêm dữ liệu vì khoản thu nằm ngoài kỳ dự báo.",
+        "not_applicable": "Khuyến nghị ban đầu là chưa vay thêm.",
+    }[result.repayment_status]
+    context = f"Nếu hóa đơn {sc.invoice_id} về chậm {sc.delay_days} ngày"
+    comp = result.comparison
+    if result.mapping_status == "horizon_exceeded" or not comp:
+        headline = f"{context}: {status}"
+    else:
+        need = fmt_vnd_short(comp.stressed_funding_need_26w_vnd)
+        delta = comp.funding_need_26w_delta_vnd
+        if delta > 0:
+            impact = f"tăng thêm {fmt_vnd_short(delta)}, lên {need}"
+        elif delta < 0:
+            impact = f"giảm {fmt_vnd_short(abs(delta))}, còn {need}"
+        else:
+            impact = f"vẫn ở mức {need}"
+        headline = f"{context}, nhu cầu vốn 26 tuần {impact}. {status}"
+
+    lines = [headline]
     original = result.original_under_stress
     if result.repayment_broken and original and original.funding_gap_vnd:
         lines.append(
-            f"Giữ nguyên khoản vay sẽ còn thiếu {fmt_int(original.funding_gap_vnd)} VND "
-            "so với nhu cầu vốn có tính dự phòng."
+            f"Nếu giữ khoản vay cũ, dự báo còn thiếu {fmt_vnd_short(original.funding_gap_vnd)}."
         )
     revised = result.recalculated_repayment
     if revised and result.stressed_top and result.stressed_top.ready:
+        payoff = date.fromisoformat(revised.payoff_date).strftime("%d/%m/%Y")
         lines.append(
-            f"Phương án tính lại đạt kiểm tra theo tuần với khoản vay "
-            f"{fmt_int(revised.principal_vnd)} VND, tất toán dự kiến {revised.payoff_date}."
+            f"Phương án tính lại đáp ứng dự báo số dư theo tuần với khoản vay "
+            f"{fmt_vnd_short(revised.principal_vnd)}. Dự kiến tất toán ngày {payoff}."
         )
-    if result.risk_increased:
-        lines.append("Rủi ro thanh khoản/nhu cầu vốn TĂNG dưới kịch bản chậm thu.")
-
-    if result.affected_repayment_sources:
-        lines.append("Thay đổi ở các khoản thu:")
-        affected = sorted(
-            result.affected_repayment_sources, key=lambda source: source.record_id != sc.invoice_id
-        )
-        for src in affected[:3]:
-            lines.append(f"- {src.record_id} ({fmt_int(src.amount_vnd)} VND). {src.detail}")
-
     if result.non_credit_alternatives:
-        lines.append("Phương án phi tín dụng ưu tiên (Vay ít hơn / Không vay):")
-        for lever in result.non_credit_alternatives[:3]:
-            lines.append(
-                f"- {lever.title} ({fmt_int(lever.potential_amount_vnd)} VND): {lever.description}"
-            )
-
-    for suggestion in result.adjustments:
-        lines.append(f"- {suggestion.detail}")
-    if result.stressed_analysis.missing_credit_docs:
-        lines.append("Hồ sơ còn thiếu: " + ", ".join(result.stressed_analysis.missing_credit_docs))
-    return "\n".join(lines)
+        choices = ", ".join(lever.title.lower() for lever in result.non_credit_alternatives[:2])
+        lines.append(f"Nếu muốn giảm khoản vay, có thể xem thêm {choices}.")
+    return "\n\n".join(lines)

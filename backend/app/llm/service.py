@@ -15,7 +15,7 @@ from opentelemetry import trace
 from app.cashflow.models import CaseCashflowAnalysis
 from app.config import NON_APPROVAL_DISCLAIMER
 from app.diagnosis.models import OptimizeRequest
-from app.formatting import fmt_int
+from app.formatting import fmt_vnd_short
 from app.llm import fallback
 from app.llm.client import (
     LLMCallError,
@@ -191,9 +191,9 @@ class AdvisoryService:
             if not candidate_ids:
                 reply = "Hồ sơ chưa có hóa đơn khớp với dự báo. Vui lòng kiểm tra dữ liệu gốc."
             elif invoice_id is None and delay_days is None:
-                reply = "RM muốn thử hóa đơn nào và chậm bao nhiêu ngày, từ 1 đến 28?"
+                reply = "Bạn muốn thử khoản thu nào? Hãy chọn hóa đơn và số ngày chậm từ 1 đến 28."
             elif invoice_id is None:
-                reply = f"RM muốn thử hóa đơn nào với kịch bản chậm {delay_days} ngày?"
+                reply = f"Bạn muốn thử hóa đơn nào về chậm {delay_days} ngày?"
             else:
                 reply = f"Hóa đơn {invoice_id} sẽ chậm bao nhiêu ngày, từ 1 đến 28?"
         elif action == "explain":
@@ -208,11 +208,10 @@ class AdvisoryService:
                 optimization = tools.optimize(OptimizeRequest(levers=[lever]))
                 tool_runs.append("non_credit_simulation")
                 reply = (
-                    f"Mô phỏng phi tín dụng. Nhu cầu vốn 26 tuần đổi từ "
-                    f"{fmt_int(optimization.funding_need_before_26w_vnd)} VND thành "
-                    f"{fmt_int(optimization.funding_need_after_26w_vnd)} VND. "
-                    f"Chênh lệch {optimization.delta_vnd:+,} VND. "
-                    "RM cần xác nhận điều kiện với các bên trước khi áp dụng."
+                    "Với giả định này, nhu cầu vốn trong 26 tuần đổi từ "
+                    f"{fmt_vnd_short(optimization.funding_need_before_26w_vnd)} thành "
+                    f"{fmt_vnd_short(optimization.funding_need_after_26w_vnd)}. "
+                    "Bạn cần xác nhận điều kiện với các bên trước khi áp dụng."
                 )
                 if optimization.payables_after_horizon:
                     reply += " Khoản chi dời ngoài 26 tuần vẫn phải thanh toán theo ngày mới."
@@ -230,18 +229,14 @@ class AdvisoryService:
         else:
             action = "unknown"
             reply = (
-                "Tôi là trợ lý stress-test của hồ sơ này và chưa hiểu yêu cầu. Bạn có thể hỏi:\n"
+                "Bạn muốn tìm hiểu phần nào của hồ sơ? Bạn có thể hỏi:\n"
                 "• Stress-test: 'Nếu hóa đơn lớn nhất về chậm 14 ngày thì sao?'\n"
                 "• Giải thích: 'Vì sao doanh nghiệp cần vay?', 'Phương án nào phù hợp nhất?'\n"
                 "• Phi tín dụng: 'Làm sao giảm nhu cầu vay?'"
             )
 
         if outcome.timed_out and manual_fallback is not None:
-            reply = (
-                f"[Cảnh báo: AI vượt thời gian chờ ({self._llm.timeout_seconds:.0f}s), "
-                "đã chuyển sang chế độ phân tích tất định / thao tác tay]\n"
-                f"{reply}"
-            )
+            reply += "\n\nAI phản hồi chậm nên câu hỏi được xử lý theo quy tắc của hồ sơ."
 
         if check_consent is not None:
             check_consent()

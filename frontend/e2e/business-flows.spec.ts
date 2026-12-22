@@ -45,6 +45,24 @@ for (const item of CASES) {
   });
 }
 
+test("SME1091: vốn chủ được xác nhận làm giảm nhu cầu vốn và chi phí bao thanh toán", async ({ page }) => {
+  await openCaseWithConsent(page, "SME1091");
+  await page.locator(".sim-control").filter({ hasText: /vốn chủ/i }).getByRole("checkbox").check();
+  await page.getByRole("spinbutton", { name: "Số tiền vốn chủ (VND)" }).fill("500000000");
+  await page.getByRole("button", { name: "Chạy mô phỏng", exact: true }).click();
+  await page.getByRole("button", { name: "So sánh với phương án vay" }).click();
+  const evaluated = page.waitForResponse((response) =>
+    response.url().endsWith("/cashflow/evaluate/SME1091") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Áp dụng và tính lại phương án vay" }).click();
+  const response = await evaluated;
+  expect(response.ok()).toBe(true);
+  const result = await response.json();
+  expect(result.forecast.funding_need_26w_vnd).toBe(3_535_000_000);
+  expect(result.top_option).toMatchObject({ ma_san_pham: "P-VPB-FACT", ready: true, amount_vnd: 3_535_000_000 });
+  expect(result.top_option.estimated_cost_vnd).toBe(85_789_123);
+  await expectNoConsentError(page);
+});
+
 test("SME0009: stress qua trợ lý → RM duyệt → xuất bản tư vấn, sửa sau khi gửi phải duyệt lại", async ({ page }) => {
   await openCaseWithConsent(page, "SME0009");
   await goStep(page, "Stress-test");

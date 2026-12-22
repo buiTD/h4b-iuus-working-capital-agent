@@ -24,3 +24,12 @@ def fmt_dec(value: int | float | Decimal, digits: int = 2) -> str:
 def fmt_pct(ratio: int | float | Decimal, digits: int = 0) -> str:
     """Ratio as a percentage: 0.02 -> "2%", 0.1036 with digits=2 -> "10,36%"."""
     return f"{fmt_dec(float(ratio) * 100, digits)}%"
+
+
+def fmt_vnd_short(value: int | float | Decimal) -> str:
+    """Show amounts in conversational Vietnamese; exact amounts stay in the data."""
+    if abs(value) >= 1_000_000_000:
+        return f"{fmt_dec(value / 1_000_000_000, 3).rstrip('0').rstrip(',')} tỷ đồng"
+    if abs(value) >= 1_000_000:
+        return f"{fmt_dec(value / 1_000_000, 1).rstrip('0').rstrip(',')} triệu đồng"
+    return f"{fmt_int(value)} đồng"
