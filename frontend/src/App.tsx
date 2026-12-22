@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, ArrowRight, Bell, Building2, ChartNoAxesCombined, Check, ChevronRight,
   ClipboardCheck, Columns3, FileSearch, History as HistoryIcon, LayoutGrid, LockKeyhole, PanelLeftClose,
@@ -125,6 +125,7 @@ function AdvisoryWorkspace({ identity, onLogout }: { identity: WorkspaceIdentity
   const [manualDraft, setManualDraft] = useState<{ invoiceId: string | null; days: number } | null>(null);
   const [reviewScenario, setReviewScenario] = useState<SavedScenario | null>(restoredWorkspace.reviewScenario);
   const smeRef = useRef(smeId);
+  const mainRef = useRef<HTMLElement>(null);
   const consentedRef = useRef(consented);
   consentedRef.current = consented;
   const requestInFlight = useRef(false);
@@ -137,6 +138,10 @@ function AdvisoryWorkspace({ identity, onLogout }: { identity: WorkspaceIdentity
   const canDraft = identity.role !== "reviewer";
   const signedIn = identity.role !== "sandbox";
   const accountName = signedIn ? identity.username : RM_ACCOUNT.name;
+
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, behavior: "instant" });
+  }, [tab, smeId]);
 
   useEffect(() => {
     window.history.replaceState({ ...window.history.state, h4bWorkspace: { identity: identity.username, smeId, tab, reviewScenario, sessionId, fundingPlan } }, "");
@@ -216,10 +221,10 @@ function AdvisoryWorkspace({ identity, onLogout }: { identity: WorkspaceIdentity
       return;
     }
     setTab(id);
-    // First visit to stress-test: open the AI assistant so chat is visible on every screen size.
-    if (id === "stress" && !visited.has("stress")) setCopilotOpen(true);
+    if (id === "stress" && !visited.has("stress")) {
+      setCopilotOpen(window.matchMedia("(min-width: 641px)").matches);
+    }
     setVisited((previous) => previous.has(id) ? previous : new Set(previous).add(id));
-    window.scrollTo({ top: 0, behavior: "instant" });
   };
 
   const openProfile = (next: string, discardDraft = false) => {
@@ -417,7 +422,7 @@ function AdvisoryWorkspace({ identity, onLogout }: { identity: WorkspaceIdentity
         </div>}
       </header>
 
-      <main className="workspace-main">
+      <main ref={mainRef} className="workspace-main" tabIndex={0} aria-label="Nội dung hồ sơ">
         <div className="workspace-screen" key={smeId + ":" + screenEpoch}>
           {tab === "portfolio" && <Portfolio identity={identity} onOpen={openProfile} onLogout={onLogout} />}
           <div hidden={tab !== "dashboard"}>

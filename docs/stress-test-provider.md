@@ -18,20 +18,28 @@ The current integration reserves Gemini for the later chatbot and sends zero Gem
 
 ## Demo estimate
 
-The non-model workflow has no LLM usage charge. A planning scenario for the optional Stress-test Agent is two questions per demo profile across four profiles, plus four clarifications or reruns. For costing, assume 2,000 input and 200 output tokens per provider call, without a cache discount.
+The guided recording can demonstrate all four cases with two Copilot questions on SME0009. Forecast, ranking, confirmed non-credit simulation, manual stress-test, review and publishing need zero LLM calls. An optional AI handover can consume a separate attempt. The planning examples below assume 2,000 input and 200 output tokens per provider call.
 
 | Scenario | Calls | Input / output tokens | DeepSeek Flash peak, uncached | Gemini Flash-Lite paid text, comparison only |
 |---|---:|---:|---:|---:|
 | Structured demo | 0 | 0 / 0 | $0 | $0 |
-| One recording | 12 | 24,000 / 2,400 | $0.01008 | $0.00960 |
-| Recording plus one rehearsal | 24 | 48,000 / 4,800 | $0.02016 | $0.01920 |
+| Guided recording | 2 | 4,000 / 400 | $0.00168 | $0.00160 |
+| Rehearsal allowance (six repetitions) | 12 | 24,000 / 2,400 | $0.01008 | $0.00960 |
 
-Prices per million tokens used here are DeepSeek $0.30 uncached input and $1.20 output at peak, and Gemini $0.25 text input and $1.50 output on the paid tier. Actual billed usage depends on the model, prompt and provider response. Gemini free usage depends on active project eligibility and quota. The estimate covers inference only. [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) · [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
+DeepSeek Flash peak cost in USD = `(uncached input × 0.30 + cached input × 0.006 + output × 1.20) / 1,000,000`. The table assumes zero cache hits. Gemini comparison uses $0.25 per million text input tokens and $1.50 per million output tokens. The estimates cover inference and exclude tax. Use the Copilot usage panel to check model, input/output and cached tokens per response, then reconcile with the provider dashboard. Missing usage in a trace leaves billing uncertain. [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) · [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
+
+## Pilot cost and ROI
+
+The three-year BRD model assumes VND 300m upfront for pilot implementation and VND 100m/year for operating costs. The annual planning allocation is VND 55m for support and maintenance, 18m for app hosting and compute, 12m for managed database and backups, 5m for observability, 2m for inference and 8m contingency. These are budget envelopes. Include the LLM estimate within the inference line once. Exclude bank-wide system integration, taxes and the costs of lending.
+
+For a cloud reference, one Vercel Pro deploying seat starts at $20/month including its monthly platform credit. Track function CPU, memory, transfer and paid seats. Neon Launch at 60 compute-unit hours and 2 GB-months is about $7.06/month for compute and storage. Add restore history, egress and extra branches if used. These examples use published prices and illustrative utilization. [Vercel pricing](https://vercel.com/docs/pricing) · [Neon pricing](https://neon.com/pricing)
+
+At 100 RMs × 20 cases/month × 12 months and adoption of 20%, 50% and 80%, the model covers 4,800, 12,000 and 19,200 cases. Each adopted case with one gross hour saved contributes VND 50,000 of modeled value (VND 100,000/hour × 50% realizable). Discount year-end benefits of VND 240m, 600m and 960m and annual OpEx at 12%, with CapEx at year zero. PV benefits = VND 1,375.9m and PV costs = VND 540.2m. NPV = VND 835.7m and ROI = 154.7%. Break-even = `60 × PV costs / PV benefits` = 23.6 minutes saved per adopted case at the base assumptions. At 15 minutes the ROI is −36.3%. Year 3 represents 19,200 gross hours of capacity and 9,600 hours valued in the model. Measure active handling time and comparable decision accuracy in a paired pilot.
 
 ## Runtime limits
 
 - Existing request validation limits the RM message to 2,000 characters. The prompt uses current case candidates, policy excerpts, and at most one previous validated scenario. The DeepSeek adapter caps the serialized prompt at 12,000 UTF-8 bytes and requests at most 384 completion tokens. The byte cap is a payload bound. Provider-reported token counts and the configured output limit are shown separately when available.
-- The DeepSeek adapter reserves each attempted provider call against a rolling 12-per-minute and 60-per-day budget, including attempts that later fail. `LLM_DEEPSEEK_RPM` and `LLM_DEEPSEEK_DAILY_CALLS` can lower those ceilings. A value of zero disables provider attempts. Workers sharing the same persistent `H4B_APP_DB` file share the ledger, including after process restart. Each Vercel instance has its own scratch database, so these counters are not an account-wide hard cap there.
+- The DeepSeek adapter reserves each attempted provider call against a rolling 12-per-minute and 60-per-day budget by default, including attempts that later fail. `LLM_DEEPSEEK_RPM` and `LLM_DEEPSEEK_DAILY_CALLS` configure those limits. A value of zero disables provider attempts. Workers using the same `H4B_APP_DATABASE_URL` PostgreSQL database or persistent local `H4B_APP_DB` SQLite file share the attempt ledger. In the Vercel sandbox, each scratch database has its own counter.
 - Each chat can make one outbound attempt. Local quota exhaustion, upstream 402, 429 or 503, invalid output and the existing ≤10-second provider timeout all preserve local parsing. There is no automatic provider retry, queue, or Gemini failover. Provider-reported cache hits can reduce billed tokens. They do not reduce the number of accepted API requests.
 - Before using Gemini, verify active RPM, TPM and daily quotas in AI Studio. Quotas apply to the Google project. A future shared broker must reserve slots across workers and leave headroom for other callers in the same project. Use client-side debounce for UX, and skip inference when the shared broker cannot reserve a request. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
 

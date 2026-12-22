@@ -64,8 +64,11 @@ export default function Copilot({ smeId, fundingPlan, onClose, onStress, onManua
 
   useEffect(() => {
     const box = scrollRef.current;
-    if (box && typeof box.scrollTo === "function") box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
-  }, [turns, busy]);
+    const latest = box?.querySelector(".copilot-turn:last-child");
+    if (!box || !latest) return;
+    const top = box.scrollTop + latest.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
+    box.scrollTo({ top, behavior: "instant" });
+  }, [turns]);
 
   const ask = async (value: string) => {
     const message = value.trim();
@@ -113,7 +116,7 @@ export default function Copilot({ smeId, fundingPlan, onClose, onStress, onManua
       <div className="copilot-scroll" ref={scrollRef}>
         <div className="copilot-intro">
           <h3>Hỏi đáp về hồ sơ và kịch bản thu chậm</h3>
-          <p>Hỏi bằng tiếng Việt tự nhiên: mô phỏng hóa đơn về chậm, giải thích nhu cầu vốn, phương án hoặc cách giảm nhu cầu vay. Số liệu luôn do engine tính.</p>
+          <p>Bạn có thể thử một khoản thu về chậm, hỏi vì sao doanh nghiệp cần vốn hoặc tìm cách giảm nhu cầu vay.</p>
           {llmConfigured !== null && <p className="muted small" data-testid="copilot-mode">{llmConfigured
             ? "AI (LLM) đọc câu hỏi · engine tính số liệu"
             : "Chưa cấu hình LLM trên máy chủ: trợ lý đọc câu hỏi theo quy tắc"}</p>}
@@ -170,6 +173,7 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
   const fallback = reply.manual_fallback;
   const clarification = reply.clarification;
   const comparison = result?.comparison;
+  const [lead, ...details] = reply.reply.split(/\n\n+/);
   const applied = Boolean(result && viewedScenario?.scenario.invoice_id === result.scenario.invoice_id
     && viewedScenario.scenario.delay_days === result.scenario.delay_days);
   const chartMax = Math.max(1, comparison?.baseline_funding_need_26w_vnd ?? 0, comparison?.stressed_funding_need_26w_vnd ?? 0);
@@ -179,9 +183,7 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
     {reply.fallback_reason && <p className="muted small">{FALLBACK_LABELS[reply.fallback_reason]}</p>}
     {result ? <>
       <LabelBadge def={repaymentVerdict(result)} />
-      <p><strong>Trợ lý vừa mô phỏng {result.scenario.invoice_id} chậm {result.scenario.delay_days} ngày.</strong>
-        {result.risk_increased && " Nhu cầu vốn hoặc rủi ro thanh khoản tăng."}
-      </p>
+      <p className="copilot-reply-text">{lead}</p>
     </> : <p className="copilot-reply-text">{reply.reply}</p>}
     {clarification && !clarification.invoice_id && clarification.candidate_invoice_ids.length > 0 &&
       <div className="copilot-result-actions" aria-label="Hóa đơn để mô phỏng">
@@ -210,7 +212,9 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
           Áp dụng kịch bản +{result.scenario.delay_days} ngày <ArrowDownRight size={14} />
         </button>}
     </div>}
-    {result && <details className="details copilot-response-details"><summary>Diễn giải đầy đủ</summary><p className="copilot-reply-text">{reply.reply}</p></details>}
+    {result && details.length > 0 && <details className="details copilot-response-details">
+      <summary>Chi tiết kịch bản</summary><p className="copilot-reply-text">{details.join("\n\n")}</p>
+    </details>}
     {Boolean(reply.references?.length) && <details className="details copilot-response-details" open={!result}>
       <summary>Quy tắc tham chiếu</summary>
       <ul className="bullet-list">{reply.references?.map((reference) =>

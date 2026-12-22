@@ -13,22 +13,22 @@ test.describe("Stress-test & chat với trợ lý AI (BR-06/07, UC-03)", () => {
     // Lượt 1: câu gợi ý → mô phỏng thật trên engine
     await panel.getByRole("button", { name: "Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?" }).click();
     const first = panel.getByTestId("copilot-turn").nth(0);
-    await expect(first.getByText(/Trợ lý vừa mô phỏng .* chậm 14 ngày/)).toBeVisible();
+    await expect(first.getByText(/Nếu hóa đơn .* về chậm 14 ngày, nhu cầu vốn/)).toBeVisible();
     await expect(first.getByText("Nhu cầu sau")).toBeVisible();
 
     // Lượt 2: hỏi tiếp bằng ô nhập (Enter để gửi), giữ cùng hóa đơn
     const box = panel.getByLabel("Câu hỏi cho trợ lý");
-    await box.fill("Nếu tăng lên 21 ngày thì sao?");
+    await box.fill("Còn 21 ngày thì sao?");
     await box.press("Enter");
     const second = panel.getByTestId("copilot-turn").nth(1);
-    await expect(second.getByText(/Trợ lý vừa mô phỏng .* chậm 21 ngày/)).toBeVisible();
+    await expect(second.getByText(/Nếu hóa đơn .* về chậm 21 ngày, nhu cầu vốn/)).toBeVisible();
     await expect(second.getByText(/Kịch bản trước chậm 14 ngày/)).toBeVisible();
 
     // Lượt 3: câu hỏi giải thích (không phải stress) vẫn có câu trả lời
     await box.fill("Phương án nào phù hợp nhất?");
     await panel.getByRole("button", { name: "Gửi câu hỏi" }).click();
     const third = panel.getByTestId("copilot-turn").nth(2);
-    await expect(third.getByTestId("copilot-answer")).toContainText("Phương án dẫn đầu");
+    await expect(third.getByTestId("copilot-answer")).toContainText("đang xếp đầu");
     await expect(panel.getByTestId("copilot-turn")).toHaveCount(3);
 
     // Áp dụng kịch bản từ lượt 2 xuống màn hình chính
