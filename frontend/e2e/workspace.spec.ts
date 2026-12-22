@@ -11,7 +11,8 @@ test("PostgreSQL workspace: evidence, history, alerts, scenario comparison and h
   await openCaseWithConsent(page, "SME0009");
   await goStep(page, "Dự báo dòng tiền");
   await page.getByText("Xem cách tính nhu cầu vốn", { exact: true }).click();
-  await expect(page.getByText("Nhu cầu vốn 26 tuần", { exact: true }).last()).toBeVisible();
+  const fundingEvidence = page.locator("details[open]").filter({ hasText: "Xem cách tính nhu cầu vốn" });
+  await expect(fundingEvidence.getByText("Nhu cầu vốn 26 tuần", { exact: true })).toBeVisible();
   await capture("workspace-forecast");
   await goStep(page, "So sánh phương án");
   await page.getByRole("button", { name: "Xem cách tính P-MB-WC", exact: true }).click();

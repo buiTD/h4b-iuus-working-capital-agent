@@ -16,6 +16,7 @@ test("six workspace tabs scroll independently of the navigation on a short lapto
   const navigation = page.getByRole("navigation", { name: "Các bước tư vấn" });
   const main = page.getByRole("main", { name: "Nội dung hồ sơ" });
   await navigation.getByRole("button", { name: "Danh mục doanh nghiệp" }).click();
+  await expect(main.getByRole("table")).toBeVisible();
   await wheelDown(page, main);
 
   const steps: Step[] = ["Hồ sơ & quyền truy cập", "Phân tích & Tối ưu", "Dự báo dòng tiền", "So sánh phương án", "Stress-test"];
@@ -33,6 +34,7 @@ test("six workspace tabs scroll independently of the navigation on a short lapto
 
   const sidebar = page.locator(".workspace-sidebar");
   await sidebar.evaluate((element) => { element.scrollTop = 0; });
+  expect(await sidebar.evaluate((element) => element.scrollWidth)).toBe(await sidebar.evaluate((element) => element.clientWidth));
   const mainScroll = await main.evaluate((element) => element.scrollTop);
   await wheelDown(page, sidebar);
   await expect(navigation.getByRole("button", { name: "Bàn giao hồ sơ" })).toBeInViewport();
@@ -48,6 +50,7 @@ test("mobile stress-test scrolls and keeps chat available on demand", async ({ p
   const main = page.getByRole("main", { name: "Nội dung hồ sơ" });
   const panel = page.getByRole("complementary", { name: "Trợ lý Stress-test" });
   await expect(panel).toBeHidden();
+  await expect(page.getByLabel("Khoản thu (hóa đơn)")).toBeVisible();
   await wheelDown(page, main);
   await page.getByRole("button", { name: "Trợ lý Stress-test", exact: true }).click();
   await expect(panel.getByLabel("Câu hỏi cho trợ lý")).toBeInViewport();

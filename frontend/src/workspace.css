@@ -52,6 +52,7 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: thin;
@@ -61,6 +62,7 @@
 }
 button.workspace-brand {
   display: flex;
+  flex-shrink: 0;
   width: 100%;
   justify-content: flex-start;
   gap: 10px;
@@ -104,8 +106,10 @@ button.workspace-brand:focus-visible { outline: 2px solid #a4eacb; outline-offse
   color: #abc9be;
   white-space: nowrap;
 }
-.workspace-navigation { display: grid; gap: 4px; }
-.workspace-nav-group { display: grid; gap: 4px; margin-bottom: 8px; }
+.workspace-brand .sidebar-copy { min-width: 0; }
+.workspace-brand .sidebar-copy > span { white-space: normal; }
+.workspace-navigation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.workspace-nav-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-bottom: 8px; }
 .portfolio-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
 .workspace-form { display: flex; align-items: end; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; }
 .workspace-form.stacked, .sign-in-card { display: grid; align-items: stretch; gap: 16px; }
@@ -149,6 +153,7 @@ button.workspace-brand:focus-visible { outline: 2px solid #a4eacb; outline-offse
   border-color: #2a6a59;
 }
 .workspace-link > svg { flex: 0 0 auto; }
+.workspace-link > .sidebar-copy { min-width: 0; white-space: normal; }
 .workspace-link .nav-state { margin-left: auto; opacity: .75; }
 .workspace-sidebar-bottom { margin-top: auto; display: grid; gap: 16px; }
 .sidebar-sandbox { color: #a5c7ba; padding: 8px 9px; display: flex; align-items: center; gap: 8px; font-size: 11px; }
