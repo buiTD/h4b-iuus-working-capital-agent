@@ -240,8 +240,10 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
     <section className="screen">
       <ScreenHeader
         step={6}
-        title="RM review & phê duyệt"
-        description="Con người kiểm soát cuối cùng: RM xem lại, chỉnh sửa, duyệt rồi mới gửi bản tư vấn cho khách hàng."
+        title={identity.role === "sandbox" ? "RM review & phê duyệt" : canDraft ? "Gửi & chốt tư vấn" : "Duyệt hồ sơ tư vấn"}
+        description={identity.role === "sandbox" ? "Xem lại phương án, duyệt và chốt bản tư vấn cho khách hàng."
+          : canDraft ? "Kiểm tra phương án, gửi người duyệt, rồi chốt bản tư vấn đã được phê duyệt."
+            : "Đối chiếu số liệu, nguồn trả nợ và chứng từ trước khi duyệt hoặc trả lại cho RM."}
       />
 
       <div className="card">
@@ -264,8 +266,8 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
         {!actorName && <p className="field-error">Vui lòng nhập tên RM để thực hiện thao tác.</p>}
       </div>
 
-      {scenarioDraft && !session && <Notice tone="info" title="Kịch bản đã chọn">{scenarioDraft.invoice_id} chậm {scenarioDraft.delay_days} ngày sẽ được đưa vào phiên mới.</Notice>}
-      {changedPlan && <Notice tone="info" title="Phiên đang mở dùng dự báo khác">
+      {canDraft && scenarioDraft && !session && <Notice tone="info" title="Kịch bản đã chọn">{scenarioDraft.invoice_id} chậm {scenarioDraft.delay_days} ngày sẽ được đưa vào phiên mới.</Notice>}
+      {canDraft && changedPlan && <Notice tone="info" title="Phiên đang mở dùng dự báo khác">
         Chọn <strong>Tạo phiên mới</strong> để duyệt theo phương án đang xem. Phiên này vẫn lưu theo giả định đã chọn khi tạo.
       </Notice>}
       {toast && <div role="status"><Notice tone="ok" title={toast} /></div>}
@@ -342,9 +344,9 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
             {top?.risk_note && <Notice tone="warn" title="Rủi ro cần đối chiếu">{top.risk_note}</Notice>}
           </div>
           <aside className="card review-controls">
-            <h3>Kiểm duyệt hồ sơ</h3>
+            <h3>{identity.role === "rm" ? "Tiến độ tư vấn" : "Kiểm duyệt hồ sơ"}</h3>
             {docs.length > 0 && <div><h4>Hồ sơ còn thiếu</h4><ul className="bullet-list">{docs.map((doc, index) => <li key={index}>{doc}</li>)}</ul></div>}
-            {status === "in_review" && (
+            {canDecide && status === "in_review" && (
               <fieldset className="review-confirmations">
                 <legend>Xác nhận trước khi phê duyệt</legend>
                 {APPROVAL_CHECKS.map(({ id, label }) => (
@@ -365,13 +367,13 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
             )}
             {!can("advisory") && <p className="muted small">Bản tư vấn cho khách mở sau khi phiên hiện tại được duyệt.</p>}
             <div className="action-bar">
-              <button type="button" onClick={act("submit", "Đã gửi phiên đi duyệt.")} disabled={!can("submit")}>
+              {canDraft && <button type="button" onClick={act("submit", "Đã gửi phiên đi duyệt.")} disabled={!can("submit")}>
                 {label("submit", "Gửi duyệt")}
-              </button>
-              <button type="button" onClick={approve}
+              </button>}
+              {canDecide && <button type="button" onClick={approve}
                 disabled={!can("approve") || APPROVAL_CHECKS.some(({ id }) => !confirmations[id])}>
                 {label("approve", "Phê duyệt")}
-              </button>
+              </button>}
               <button type="button" className="btn-secondary" onClick={() => void loadAdvisory()} disabled={!can("advisory")}>
                 {label("advisory", "Xem bản tư vấn khách hàng")}
               </button>
@@ -380,11 +382,11 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
                   {label("advisory-published", `Xem bản đã chốt (${session.published_revision})`)}
                 </button>
               )}
-              {status === "approved" && !previewed && (
+              {canDraft && status === "approved" && !previewed && (
                 <p className="muted small">Mở bản tư vấn để kiểm tra trước khi chốt.</p>
               )}
             </div>
-            {status === "in_review" && (
+            {canDecide && status === "in_review" && (
               <div className="inline-form">
                 <label className="field grow">
                   <span>Lý do trả lại (bắt buộc)</span>
@@ -405,12 +407,12 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
               </div>
             )}
             {status === "in_review" && (
-              <p className="muted small">Phiên đang chờ duyệt nên tạm khóa chỉnh sửa. Trả lại phiên nếu cần sửa.</p>
+              <p className="muted small">{canDecide ? "Trả lại phiên nếu RM cần bổ sung hoặc chỉnh sửa." : "Phiên đang chờ người duyệt phản hồi."}</p>
             )}
           </aside>
           </div>
 
-          <div className="grid-2">
+          {canDraft && <div className="grid-2">
             <div className="card">
               <h3>Điều chỉnh phương án</h3>
               <p className="muted small">Lưu sẽ tạo revision mới và đưa phiên về bản nháp.</p>
@@ -496,7 +498,7 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
                 </button>
               </div>
             </div>
-          </div>
+          </div>}
 
           {advisory && (
             <div className="card advisory" ref={previewPanel}>
@@ -511,7 +513,7 @@ export default function Review({ identity, smeId, fundingPlan, sessionId, onSess
                     {advisory.published_at && ` · Chốt lúc ${fmtDate(advisory.published_at)}`}
                   </span>
                 </div>
-                {status === "approved" && previewed && (
+                {canDraft && status === "approved" && previewed && (
                   <button type="button" onClick={publish} disabled={!can("publish")}>
                     {label("publish", "Chốt bản tư vấn")}
                   </button>

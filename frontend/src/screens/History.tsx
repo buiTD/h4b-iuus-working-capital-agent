@@ -30,15 +30,16 @@ export function SnapshotComparison({ left, right, labels }: {
   </table></div>;
 }
 
-export default function History({ smeId, canDraft, reviewDirty, target, onOpenReview }: {
+export default function History({ smeId, canDraft, reviewDirty, target, pendingOnly, onOpenReview }: {
   smeId: string; canDraft: boolean; reviewDirty: boolean; target: string | null;
+  pendingOnly: boolean;
   onOpenReview: (id: string, snapshot?: ReviewSnapshot) => void;
 }) {
   const [sessions, setSessions] = useState<ReviewSession[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState(pendingOnly ? "in_review" : "all");
   const [date, setDate] = useState("");
   const [only, setOnly] = useState<string | null>(target);
   const [selected, setSelected] = useState<string[]>([]);
@@ -53,13 +54,15 @@ export default function History({ smeId, canDraft, reviewDirty, target, onOpenRe
     return () => { mounted = false; guard.cancel(); };
   }, [smeId, guard.cancel]);
   useEffect(() => { setOnly(target); }, [target]);
+  useEffect(() => { setStatus(pendingOnly ? "in_review" : "all"); }, [pendingOnly]);
 
   const rows = sessions.flatMap((session) => [...session.revisions].reverse().map((revision) => ({
     session, revision, key: `${session.session_id}@${revision.revision_no}`,
   })));
   const visible = rows.filter(({ session, revision, key }) =>
     (!only || key === only || session.session_id === only) &&
-    (status === "all" || session.status === status) && (!date || revision.created_at.slice(0, 10) >= date));
+    (status === "all" || session.status === status) && (!date || revision.created_at.slice(0, 10) >= date)
+    && (status !== "in_review" || !pendingOnly || revision.revision_no === session.current_revision));
   const compare = selected.flatMap((key) => rows.filter((row) => row.key === key));
   const wasPublished = active?.session.audit_trail.some(
     (entry) => entry.action === "publish" && entry.revision_no === active.revision.revision_no,
@@ -92,8 +95,8 @@ export default function History({ smeId, canDraft, reviewDirty, target, onOpenRe
     finally { if (guard.isCurrent(ticket)) setBusy(false); }
   };
   return <section className="screen">
-    <header className="screen-header"><div><h2>Lịch sử tư vấn & nhật ký</h2>
-      <p className="muted">Mở bản đã chốt, so sánh phiên bản và kiểm tra ai đã thay đổi hồ sơ.</p></div></header>
+    <header className="screen-header"><div><h2>{pendingOnly ? "Phiên chờ duyệt" : "Lịch sử tư vấn & nhật ký"}</h2>
+      <p className="muted">{pendingOnly ? "Mở bản hiện tại để kiểm tra và phản hồi cho RM." : "Mở bản đã chốt, so sánh phiên bản và kiểm tra ai đã thay đổi hồ sơ."}</p></div></header>
     {error !== null && !active && <ErrorNotice error={error} />}
     {loading && <Spinner label="Đang tải lịch sử…" />}
     {!loading && !sessions.length && error === null && <EmptyState title="Hồ sơ chưa có phiên tư vấn" />}
@@ -117,7 +120,9 @@ export default function History({ smeId, canDraft, reviewDirty, target, onOpenRe
             {row.session.audit_trail.some((entry) => entry.action === "publish" && entry.revision_no === row.revision.revision_no) && <span className="badge ok">Đã chốt</span>}</td>
           <td>{row.revision.created_by}</td><td>{fmtDate(row.revision.created_at)}</td>
           <td>{labelOf(REVIEW_STATUS, row.session.status).label}</td>
-          <td><button type="button" className="btn-secondary btn-sm" onClick={() => inspect(row)} aria-label={`Chi tiết ${row.key}`}>Chi tiết</button></td>
+          <td>{!canDraft && row.session.status === "in_review" && row.revision.revision_no === row.session.current_revision
+            ? <button type="button" className="btn-sm" onClick={() => onOpenReview(row.session.session_id, row.revision.snapshot)}>Mở phiên duyệt</button>
+            : <button type="button" className="btn-secondary btn-sm" onClick={() => inspect(row)} aria-label={`Chi tiết ${row.key}`}>Chi tiết</button>}</td>
         </tr>)}</tbody>
       </table></div>
       {!visible.length && <p className="muted">Không có phiên bản nào khớp với bộ lọc.</p>}

@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS review_sessions (
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS review_sessions_pending ON review_sessions(sme_id, status);
 CREATE TABLE IF NOT EXISTS review_revisions (
     revision_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -235,17 +236,18 @@ class ReviewStore:
             conn.close()
         return [self.get_session(str(r["session_id"])) for r in rows]
 
-    def has_pending_review(self, sme_id: str) -> bool:
+    def pending_review_cases(self, sme_ids: list[str]) -> set[str]:
+        if not sme_ids:
+            return set()
+        parameters = ", ".join("?" for _ in sme_ids)
         conn = self._connect()
         try:
-            return (
-                conn.execute(
-                    "SELECT 1 FROM review_sessions "
-                    "WHERE sme_id = ? AND status = 'in_review' LIMIT 1",
-                    (sme_id,),
-                ).fetchone()
-                is not None
-            )
+            rows = conn.execute(
+                "SELECT DISTINCT sme_id FROM review_sessions "
+                f"WHERE sme_id IN ({parameters}) AND status = 'in_review'",
+                tuple(sme_ids),
+            ).fetchall()
+            return {row["sme_id"] for row in rows}
         finally:
             conn.close()
 
