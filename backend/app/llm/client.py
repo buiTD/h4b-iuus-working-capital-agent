@@ -29,7 +29,8 @@ DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_MODEL = "deepseek-flash"
 DEEPSEEK_MAX_OUTPUT_TOKENS = 384
 DEEPSEEK_MAX_PROMPT_BYTES = 12000
-DEFAULT_TIMEOUT_SECONDS = 10.0
+DEFAULT_TIMEOUT_SECONDS = 15.0
+MAX_TIMEOUT_SECONDS = 25.0
 
 
 class LLMNotConfiguredError(ValueError):
@@ -95,7 +96,7 @@ class LLMClient:
         except (TypeError, ValueError):
             configured = DEFAULT_TIMEOUT_SECONDS
         self._timeout = (
-            min(configured, DEFAULT_TIMEOUT_SECONDS)
+            min(configured, MAX_TIMEOUT_SECONDS)
             if math.isfinite(configured) and configured > 0
             else DEFAULT_TIMEOUT_SECONDS
         )
@@ -160,14 +161,22 @@ class LLMClient:
             return
         details = raw_usage.get("prompt_tokens_details")
         cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        input_tokens = raw_usage.get("prompt_tokens", raw_usage.get("input_tokens"))
+        cache_total = input_tokens
         if self._provider == "deepseek":
             cached = raw_usage.get("prompt_cache_hit_tokens")
         elif self._provider == "anthropic":
             cached = raw_usage.get("cache_read_input_tokens")
+            created = raw_usage.get("cache_creation_input_tokens")
+            parts = (input_tokens, cached, created)
+            cache_total = (
+                sum(parts) if all(type(part) is int and part >= 0 for part in parts) else None
+            )
         for key, value in (
-            ("input_tokens", raw_usage.get("prompt_tokens", raw_usage.get("input_tokens"))),
+            ("input_tokens", input_tokens),
             ("output_tokens", raw_usage.get("completion_tokens", raw_usage.get("output_tokens"))),
             ("cached_input_tokens", cached),
+            ("cache_total_input_tokens", cache_total),
         ):
             if type(value) is int and value >= 0:
                 setattr(self.last_usage, key, value)

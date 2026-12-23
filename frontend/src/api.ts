@@ -357,6 +357,7 @@ interface ModelUsage {
   output_tokens: number | null;
   output_limit_tokens?: number | null;
   cached_input_tokens: number | null;
+  cache_total_input_tokens?: number | null;
   candidate_count: number;
   policy_excerpt_count: number;
   includes_previous_scenario: boolean;
@@ -398,6 +399,7 @@ export interface ChatResponse {
     candidate_invoice_ids: string[];
     invoice_id: string | null;
     delay_days: number | null;
+    invoice_choices?: { invoice_id: string; amount_vnd: number; expected_date: string }[];
   } | null;
   tool_runs?: string[];
   references?: { id: string; title: string; excerpt: string; source: string }[];
@@ -407,6 +409,21 @@ export interface AdvisoryScenarioContext {
   sme_id: string;
   invoice_id: string;
   delay_days: number | null;
+}
+
+export interface AdvisoryCacheDashboard {
+  window_minutes: number;
+  refreshed_at: string;
+  sample_limited: boolean;
+  models: {
+    provider: string;
+    model: string;
+    observed_calls: number;
+    measured_calls: number;
+    hit_calls: number;
+    input_tokens: number;
+    cached_input_tokens: number;
+  }[];
 }
 
 export interface CreditFile {
@@ -831,6 +848,8 @@ export const api = {
       { method: "POST", body: plan ? JSON.stringify(plan) : undefined },
     ),
   advisoryStatus: () => request<{ llm_configured: boolean }>("/api/v1/advisory/status"),
+  advisoryCacheMetrics: (signal: AbortSignal) =>
+    request<AdvisoryCacheDashboard>("/api/v1/advisory/cache-metrics", { cache: "no-store", signal }),
   chat: (smeId: string, message: string, context?: AdvisoryScenarioContext, plan?: NonCreditPlan | null) =>
     request<ChatResponse>(`/api/v1/advisory/${smeId}/chat`, {
       method: "POST",

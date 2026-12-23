@@ -25,6 +25,7 @@ from app.llm.client import LLMClient
 from app.llm.models import (
     AdvisoryChatRequest,
     AdvisoryChatResponse,
+    CacheDashboard,
     ScenarioTraceOut,
     SuggestedScenario,
 )
@@ -124,10 +125,12 @@ def workspace_identity_out(identity: Identity | None) -> WorkspaceIdentityOut:
     )
 
 
-def require_workspace_admin(request: Request) -> None:
+def require_workspace_admin(
+    request: Request, detail: str = "Chỉ quản trị viên được quản lý phân công hồ sơ."
+) -> None:
     identity: Identity | None = getattr(request.state, "identity", None)
     if identity is None or identity.role != "admin":
-        raise HTTPException(403, "Chỉ quản trị viên được quản lý phân công hồ sơ.")
+        raise HTTPException(403, detail)
 
 
 @lru_cache(maxsize=8)
@@ -993,6 +996,17 @@ def create_app(
     def get_advisory_status() -> dict[str, bool]:
         """Report whether the runtime has a provider configured without calling it."""
         return {"llm_configured": LLMClient().is_configured}
+
+    @application.get("/api/v1/advisory/cache-metrics", tags=["advisory"])
+    def advisory_cache_metrics(
+        request: Request,
+        response: Response,
+        traces: Annotated[ScenarioTraceStore, Depends(get_trace_store)],
+    ) -> CacheDashboard:
+        """Return workspace-level prompt cache counters for the authenticated admin."""
+        require_workspace_admin(request, "Chỉ quản trị viên được xem số liệu cache của AI.")
+        response.headers["Cache-Control"] = "private, no-store"
+        return traces.cache_dashboard()
 
     @application.post(
         "/api/v1/advisory/{sme_id}/chat",

@@ -14,6 +14,8 @@ from psycopg import sql
 
 from app.llm.budget import reserve_attempt
 from app.llm.client import LLMTimeoutError
+from app.llm.models import ModelUsage
+from app.llm.trace_store import ScenarioTraceStore
 from app.main import create_app
 from app.review.models import ReviewSessionOut
 from app.security.access import Credentials, access_store
@@ -91,6 +93,57 @@ def workspace_clients(workspace_database):
         )
         assert response.status_code == 200, response.text
     return a, b, rm, reviewer, admin
+
+
+def test_ai_cache_dashboard_is_aggregated_and_admin_only(workspace_clients, workspace_database):
+    a, b, rm, reviewer, admin = workspace_clients
+    path = "/api/v1/advisory/cache-metrics"
+    assert a.get(path).status_code == 401
+    assert a.get(path, headers=rm).status_code == 403
+    assert a.get(path, headers=reviewer).status_code == 403
+    assert a.get(path, headers=admin).json()["models"] == []
+    traces = ScenarioTraceStore(workspace_database)
+    for provider, base, cached, total in [
+        ("deepseek", 200, 50, 200),
+        ("deepseek", 100, 0, 100),
+        ("deepseek", 900, None, 900),
+        ("anthropic", 10, 20, None),
+        ("anthropic", 10, 20, 100),
+    ]:
+        traces.record(
+            sme_id=SME,
+            question="Private fixture question",
+            mode="llm",
+            status="success",
+            model_name="fixture",
+            action="explain",
+            latency_ms=2,
+            model_usage=ModelUsage(
+                provider=provider,
+                model="fixture",
+                prompt_bytes=50,
+                input_tokens=base,
+                cached_input_tokens=cached,
+                cache_total_input_tokens=total,
+            ),
+        )
+    response = b.get(path, headers=admin)
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "private, no-store"
+    rows = {item["provider"]: item for item in response.json()["models"]}
+    assert rows["deepseek"] == {
+        "provider": "deepseek",
+        "model": "fixture",
+        "observed_calls": 3,
+        "measured_calls": 2,
+        "hit_calls": 1,
+        "input_tokens": 300,
+        "cached_input_tokens": 50,
+    }
+    assert rows["anthropic"]["measured_calls"] == 1
+    assert rows["anthropic"]["input_tokens"] == 100
+    assert "Private fixture question" not in response.text
+    assert SME not in response.text
 
 
 def test_workspace_role_assignment_publication_and_consent(workspace_clients):

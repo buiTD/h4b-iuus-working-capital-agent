@@ -2584,6 +2584,80 @@
         ]
       }
     },
+    "/api/v1/advisory/cache-metrics": {
+      "get": {
+        "tags": [
+          "advisory"
+        ],
+        "summary": "Advisory Cache Metrics",
+        "description": "Return workspace-level prompt cache counters for the authenticated admin.",
+        "operationId": "advisory_cache_metrics_api_v1_advisory_cache_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheDashboard"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DATASET_CONFIG_ERROR — dataset H4B_DATA_DB lỗi/thiếu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Chỉ quản trị viên được xem số liệu cache của AI.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "security": [
+          {
+            "WorkspaceSession": []
+          }
+        ]
+      }
+    },
     "/api/v1/advisory/{sme_id}/chat": {
       "post": {
         "tags": [
@@ -6128,6 +6202,37 @@
         "title": "CICReportResponse",
         "description": "Simulated CIC credit bureau inquiry response."
       },
+      "CacheDashboard": {
+        "properties": {
+          "window_minutes": {
+            "type": "integer",
+            "title": "Window Minutes"
+          },
+          "refreshed_at": {
+            "type": "string",
+            "title": "Refreshed At"
+          },
+          "sample_limited": {
+            "type": "boolean",
+            "title": "Sample Limited"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelCacheSummary"
+            },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "window_minutes",
+          "refreshed_at",
+          "sample_limited",
+          "models"
+        ],
+        "title": "CacheDashboard"
+      },
       "CaseCashflowAnalysis": {
         "properties": {
           "sme_id": {
@@ -6636,6 +6741,29 @@
         ],
         "title": "ChecklistItem",
         "description": "BR-11: one credit-file item split by retrieval responsibility."
+      },
+      "ClarificationInvoice": {
+        "properties": {
+          "invoice_id": {
+            "type": "string",
+            "title": "Invoice Id"
+          },
+          "amount_vnd": {
+            "type": "integer",
+            "title": "Amount Vnd"
+          },
+          "expected_date": {
+            "type": "string",
+            "title": "Expected Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "invoice_id",
+          "amount_vnd",
+          "expected_date"
+        ],
+        "title": "ClarificationInvoice"
       },
       "ConsentGrantOut": {
         "properties": {
@@ -7892,6 +8020,49 @@
         "title": "ManualFallbackOption",
         "description": "Structured guidance allowing the RM to run stress-test manually on timeout/failure."
       },
+      "ModelCacheSummary": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "observed_calls": {
+            "type": "integer",
+            "title": "Observed Calls",
+            "default": 0
+          },
+          "measured_calls": {
+            "type": "integer",
+            "title": "Measured Calls",
+            "default": 0
+          },
+          "hit_calls": {
+            "type": "integer",
+            "title": "Hit Calls",
+            "default": 0
+          },
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens",
+            "default": 0
+          },
+          "cached_input_tokens": {
+            "type": "integer",
+            "title": "Cached Input Tokens",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "ModelCacheSummary"
+      },
       "ModelUsage": {
         "properties": {
           "provider": {
@@ -7949,6 +8120,17 @@
               }
             ],
             "title": "Cached Input Tokens"
+          },
+          "cache_total_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Total Input Tokens"
           },
           "candidate_count": {
             "type": "integer",
@@ -9915,6 +10097,13 @@
               }
             ],
             "title": "Delay Days"
+          },
+          "invoice_choices": {
+            "items": {
+              "$ref": "#/components/schemas/ClarificationInvoice"
+            },
+            "type": "array",
+            "title": "Invoice Choices"
           }
         },
         "type": "object",

@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, BookOpen, Send, ShieldCheck, Sparkles, X } from "lucide-react";
-import { api, ChatResponse, NonCreditPlan, StressResult } from "../api";
+import { api, ChatResponse, fmtDate, NonCreditPlan, StressResult } from "../api";
 import { repaymentVerdict } from "../labels";
 import { ErrorNotice, LabelBadge, Money, Notice, Spinner } from "./ui";
 
@@ -20,11 +20,11 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 const FALLBACK_LABELS = {
-  not_configured: "Môi trường này chưa cấu hình AI.",
-  timeout: "Dịch vụ AI phản hồi quá thời gian chờ.",
-  provider_error: "Dịch vụ AI đang gặp lỗi.",
-  invalid_output: "Phản hồi của AI không đạt kiểm tra dữ liệu.",
-  scenario_mismatch: "Cách AI hiểu câu hỏi chưa khớp với hóa đơn hoặc yêu cầu đã kiểm tra.",
+  not_configured: "Trợ lý AI chưa được bật trong môi trường này.",
+  timeout: "Mô hình AI phản hồi quá thời gian chờ.",
+  provider_error: "Kết nối với mô hình AI bị gián đoạn.",
+  invalid_output: "Phản hồi của mô hình AI không đạt kiểm tra dữ liệu.",
+  scenario_mismatch: "Cách AI hiểu câu hỏi chưa khớp với hóa đơn hoặc số ngày bạn yêu cầu.",
 };
 
 interface Props {
@@ -171,6 +171,7 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
 }) {
   const result = reply.stress_result;
   const fallback = reply.manual_fallback;
+  const fallbackReason = reply.fallback_reason;
   const clarification = reply.clarification;
   const comparison = result?.comparison;
   const [lead, ...details] = reply.reply.split(/\n\n+/);
@@ -179,21 +180,32 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
   const chartMax = Math.max(1, comparison?.baseline_funding_need_26w_vnd ?? 0, comparison?.stressed_funding_need_26w_vnd ?? 0);
 
   return <div className="copilot-answer" data-testid="copilot-answer">
-    <div className="copilot-response-label"><Sparkles size={15} /> {reply.llm_used ? "AI đọc câu hỏi · hệ thống tính số liệu" : "Phân tích theo quy tắc"}</div>
-    {reply.fallback_reason && <p className="muted small">{FALLBACK_LABELS[reply.fallback_reason]}</p>}
+    <div className="copilot-response-label"><Sparkles size={15} /> {reply.llm_used
+      ? "AI đọc câu hỏi · hệ thống tính số liệu"
+      : clarification && !fallbackReason ? "Cần xác nhận kịch bản" : "Phân tích theo quy tắc"}</div>
+    {fallbackReason && <Notice tone={fallbackReason === "not_configured" ? "info" : "warn"}
+      title={fallbackReason === "not_configured" ? "Đang dùng quy tắc chuẩn" : "Đã chuyển sang quy tắc chuẩn"}
+      action={fallback && <button type="button" className="btn-secondary btn-sm"
+        onClick={() => onManual({ invoiceId: fallback.suggested_invoice_id, days: fallback.suggested_delay_days })}
+      >Mở mô phỏng thủ công</button>}>
+      {((fallbackReason === "timeout" || fallbackReason === "provider_error") && fallback?.reason)
+        || FALLBACK_LABELS[fallbackReason]}
+      {" "}{clarification ? "Bạn cần xác nhận kịch bản trước khi chạy mô phỏng." : "Hệ thống dùng quy tắc đã kiểm tra và bộ tính dòng tiền để xử lý lượt này."}
+    </Notice>}
     {result ? <>
       <LabelBadge def={repaymentVerdict(result)} />
       <p className="copilot-reply-text">{lead}</p>
     </> : <p className="copilot-reply-text">{reply.reply}</p>}
     {clarification && !clarification.invoice_id && clarification.candidate_invoice_ids.length > 0 &&
       <div className="copilot-result-actions" aria-label="Hóa đơn để mô phỏng">
-        {clarification.candidate_invoice_ids.map((invoiceId) =>
-          <button type="button" className="btn-secondary btn-sm" key={invoiceId} disabled={busy}
+        {clarification.candidate_invoice_ids.map((invoiceId) => {
+          const invoice = clarification.invoice_choices?.find((item) => item.invoice_id === invoiceId);
+          return <button type="button" className="btn-secondary btn-sm" key={invoiceId} disabled={busy}
             onClick={() => clarification.delay_days === null
               ? onDraft(`Hóa đơn ${invoiceId} chậm `)
               : onAsk(`Hóa đơn ${invoiceId} chậm ${clarification.delay_days} ngày`)}
-          >{invoiceId}</button>
-        )}
+          ><span>{invoiceId}{invoice && <> · <Money value={invoice.amount_vnd} /> · {fmtDate(invoice.expected_date)}</>}</span></button>;
+        })}
       </div>}
     {comparison && <div className="copilot-deltas">
       <div><span>Nhu cầu trước</span><strong><Money value={comparison.baseline_funding_need_26w_vnd} precision={3} /></strong>
@@ -248,8 +260,5 @@ function Answer({ reply, priorStress, viewedScenario, busy, onAsk, onDraft, onSt
         {reply.model_usage.includes_previous_scenario ? " và một kịch bản trước của cùng hồ sơ" : ""}.
       </p>
     </details>}
-    {fallback && <Notice tone="warn" title="Có thể chọn thủ công" action={
-      <button type="button" className="btn-secondary btn-sm" onClick={() => onManual({ invoiceId: fallback.suggested_invoice_id, days: fallback.suggested_delay_days })}>Mở stress-test</button>
-    }>{fallback.reason}</Notice>}
   </div>;
 }
