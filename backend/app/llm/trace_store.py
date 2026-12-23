@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from app.llm.models import ModelUsage, ScenarioTraceOut
+from app.llm.models import CacheDashboard, ModelCacheSummary, ModelUsage, ScenarioTraceOut
 from app.runtime_db import RuntimeStore
 from app.security.pii import redact_text_for_log
 
@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS ai_scenario_traces (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_traces_sme_seq
     ON ai_scenario_traces (sme_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_traces_created_at ON ai_scenario_traces (created_at DESC);
 CREATE TABLE IF NOT EXISTS ai_model_usage (
     trace_id TEXT PRIMARY KEY REFERENCES ai_scenario_traces(trace_id),
     payload TEXT NOT NULL
@@ -172,3 +173,46 @@ class ScenarioTraceStore:
             )
             for row in rows
         ]
+
+    def cache_dashboard(self) -> CacheDashboard:
+        """Aggregate cache counters without reading case details or prompt contents."""
+        window_minutes, limit = 60, 1000
+        now = datetime.now(UTC)
+        since = (now - timedelta(minutes=window_minutes)).isoformat()
+        with self._db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT usage.payload
+                FROM ai_scenario_traces AS trace
+                JOIN ai_model_usage AS usage ON usage.trace_id = trace.trace_id
+                WHERE trace.created_at >= ?
+                ORDER BY trace.created_at DESC, trace.seq DESC
+                LIMIT ?
+                """,
+                (since, limit + 1),
+            ).fetchall()
+        groups: dict[tuple[str, str], ModelCacheSummary] = {}
+        for row in rows[:limit]:
+            usage = ModelUsage.model_validate_json(row["payload"])
+            key = (usage.provider, usage.model)
+            if key not in groups:
+                groups[key] = ModelCacheSummary(provider=usage.provider, model=usage.model)
+            summary = groups[key]
+            summary.observed_calls += 1
+            total = usage.cache_total_input_tokens
+            # Older Anthropic traces report only the uncached portion as input_tokens.
+            if total is None and usage.provider != "anthropic":
+                total = usage.input_tokens
+            cached = usage.cached_input_tokens
+            if total is None or cached is None or not 0 <= cached <= total or total == 0:
+                continue
+            summary.measured_calls += 1
+            summary.hit_calls += int(cached > 0)
+            summary.input_tokens += total
+            summary.cached_input_tokens += cached
+        return CacheDashboard(
+            window_minutes=window_minutes,
+            refreshed_at=now.isoformat(),
+            sample_limited=len(rows) > limit,
+            models=[groups[key] for key in sorted(groups)],
+        )

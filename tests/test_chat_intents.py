@@ -24,7 +24,9 @@ def test_product_and_summary_questions_are_explained(message: str) -> None:
 
 
 def test_stress_question_still_wins_over_explain_hints() -> None:
-    parsed = parse_rm_question("Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?", CANDIDATES)
+    parsed = parse_rm_question(
+        "Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?", CANDIDATES, named_ids=(CANDIDATES[0],)
+    )
     assert parsed == {"action": "stress_test", "invoice_id": CANDIDATES[0], "delay_days": 14}
 
 

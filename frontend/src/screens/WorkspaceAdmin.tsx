@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { BriefcaseBusiness, ClipboardCheck, LogOut, RotateCw, Users } from "lucide-react";
-import { api, AssignedAccount, WorkspaceIdentity } from "../api";
+import { AdvisoryCacheDashboard, api, AssignedAccount, WorkspaceIdentity } from "../api";
 import { EmptyState, ErrorNotice, Metric, Spinner } from "../components/ui";
 import { DEMO_PROFILES } from "../workspace";
 
@@ -115,5 +115,70 @@ export default function WorkspaceAdmin({ identity, onLogout }: {
         </table></div>}
       </section>
     </div>
+    <AdvisoryCachePanel />
   </main>;
+}
+
+function AdvisoryCachePanel() {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<AdvisoryCacheDashboard>();
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const next = await api.advisoryCacheMetrics(controller.signal);
+        if (!controller.signal.aborted) {
+          setData(next);
+          setError(null);
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure);
+      } finally {
+        pending = false;
+      }
+    };
+    const onVisibility = () => { void refresh(); };
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 10_000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [open]);
+
+  const measured = data?.models.reduce((sum, row) => sum + row.measured_calls, 0) ?? 0;
+  const pct = new Intl.NumberFormat("vi-VN", { style: "percent", maximumFractionDigits: 1 });
+  const count = new Intl.NumberFormat("vi-VN");
+  return <details className="card details" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Giám sát cache của AI</summary>
+    <p className="muted small">Dữ liệu {data?.window_minutes ?? 60} phút gần nhất. Tự cập nhật mỗi 10 giây khi mở.</p>
+    {open && error !== null && <ErrorNotice error={error} />}
+    {open && !data && error === null && <Spinner label="Đang tải số liệu cache…" />}
+    {open && data && <>
+      <p className="muted small">Cập nhật lúc {new Date(data.refreshed_at).toLocaleTimeString("vi-VN")}.
+        {data.sample_limited && " Bảng dùng 1.000 lượt có log mới nhất trong khoảng này."}
+      </p>
+      {!measured && <p className="muted">Chưa có lượt nào mà nhà cung cấp báo đủ số token để tính tỷ lệ.</p>}
+      {data.models.length > 0 && <div className="table-wrap"><table className="table">
+        <thead><tr><th scope="col">Nhà cung cấp / Model</th><th scope="col">Lượt đo được</th>
+          <th scope="col">Lượt dùng cache</th><th scope="col">Token từ cache / đầu vào</th>
+          <th scope="col">Tỷ lệ token từ cache</th></tr></thead>
+        <tbody>{data.models.map((row) => <tr key={JSON.stringify([row.provider, row.model])}>
+          <th scope="row">{row.provider} / {row.model}</th>
+          <td>{count.format(row.measured_calls)} / {count.format(row.observed_calls)}</td>
+          <td>{row.measured_calls ? count.format(row.hit_calls) : "—"}</td>
+          <td>{row.measured_calls ? `${count.format(row.cached_input_tokens)} / ${count.format(row.input_tokens)}` : "—"}</td>
+          <td>{row.input_tokens ? pct.format(row.cached_input_tokens / row.input_tokens) : "—"}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </>}
+  </details>;
 }

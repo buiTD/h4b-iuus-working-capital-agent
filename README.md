@@ -42,6 +42,7 @@ h4b-wc-agent/
 
 ### Yêu cầu
 * **Python 3.11+**
+* **Node.js 22 và npm** để chạy giao diện và kiểm thử Playwright.
 * **Git**
 * Bản demo dùng dữ liệu mô phỏng BTC đi kèm repo tại `backend/data/working_capital.sqlite`. Hai CSV đối chiếu 50 hồ sơ và 684 cặp sản phẩm nằm trong `practice_set` của BTC.
 
@@ -96,7 +97,7 @@ Truy cập Swagger UI tại: `http://127.0.0.1:8000/docs`
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev        # http://localhost:5173 (proxy /api -> 127.0.0.1:8000)
 npm run build      # build production (CI chạy lệnh này)
 ```
@@ -142,9 +143,9 @@ ruff format --check backend tests
 pytest -v
 ```
 
-* CI chạy các fixture SQLite và integration test workspace với PostgreSQL. Bộ practice CSV riêng của BTC chỉ chạy khi có `H4B_PRACTICE_DIR`.
+* CI chạy fixture SQLite và kiểm thử workspace với PostgreSQL. Đặt `H4B_PRACTICE_DIR` trỏ tới thư mục `practice_set` của BTC để chạy thêm đối chiếu CSV.
 * Sau khi đổi API, chạy `python scripts/export_openapi.py` để cập nhật `docs/openapi.json` (test `tests/test_openapi_contract.py` sẽ báo nếu quên).
-* Khi chạy trên máy local có sẵn `../ai-working-capital-financing/data/working_capital.sqlite` (hoặc đặt `H4B_REAL_DATA_DB`), `tests/test_real_dataset_smoke.py` kiểm chứng 6 hồ sơ thực tế (`SME0009`, `SME1091`, `SME0007`, `SME0043`, `SME0193`, `SME1301`) và `tests/test_practice_eligibility_684.py` đối chiếu khớp **684/684** cặp trong `practice_set/practice_t1_eligibility.csv`.
+* `tests/test_real_dataset_smoke.py` kiểm chứng 6 hồ sơ trong SQLite đi kèm repo. Có thể đặt `H4B_REAL_DATA_DB` để dùng bản dữ liệu mô phỏng khác. Các bài đối chiếu 50 hồ sơ và 684 cặp hồ sơ–sản phẩm dùng CSV riêng của BTC.
 
 ### Kiểm thử end-to-end bằng Playwright
 
@@ -185,7 +186,7 @@ Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ b�
 
 ---
 
-## 6. Kiến trúc & Nguyên tắc tuân thủ (Mục 6.4 Đề bài)
+## 6. Kiến trúc & Nguyên tắc tuân thủ
 
 * **Phương án phi tín dụng:** RM thấy nhu cầu cơ sở và nhu cầu còn lại cạnh nhau. Sau khi RM chọn áp dụng giả định, hệ thống tính lại số tiền, xếp hạng, stress-test và bản tư vấn trên cùng dòng tiền. Khoản chi dời ra ngoài 26 tuần vẫn phải thanh toán và cần thêm dữ liệu để kết luận.
 * **Xác nhận trước khi duyệt:** API yêu cầu số phiên bản hiện tại và ba xác nhận của Reviewer về số tiền/nguồn trả, rủi ro/hồ sơ và nội dung dự kiến tư vấn. Bản sửa phải được xác nhận lại. Sau khi duyệt, RM xem trước rồi chốt đúng phiên bản tư vấn để chia sẻ.
@@ -206,6 +207,8 @@ Bộ test (`frontend/e2e/`) kiểm tra bốn hồ sơ demo và một hồ sơ b�
 * `H4B_APP_DATABASE_URL` bật PostgreSQL dùng chung cho đăng nhập, phân công, consent, bản duyệt, audit, cảnh báo, kịch bản, trace và hạn mức DeepSeek. Mọi instance đọc cùng nguồn trạng thái. Dữ liệu BTC vẫn đến từ SQLite chỉ đọc.
 * Khi chưa khai báo DSN, app dùng SQLite ứng dụng `H4B_APP_DB`. Sandbox Vercel dùng SQLite tạm theo instance và token trạng thái. Khi chạy sandbox đó, đặt `H4B_STATE_SECRET` giống nhau trên mọi instance. Cảnh báo, kịch bản và trace bền vững trên Vercel cần DSN PostgreSQL.
 * Máy chủ có thể dùng LLM để hiểu câu hỏi. Các số tiền và kết luận được tính từ dữ liệu dự báo. Khi thiếu cấu hình hoặc gặp lỗi, trợ lý chuyển sang phân tích theo quy tắc và hiển thị lý do. Kiểm tra `GET /api/v1/advisory/status` để xem đã cấu hình hay chưa. Một câu trả lời thực tế có `llm_used: true` mới xác nhận AI đã tham gia xử lý lượt đó.
+* Khi có nhiều hóa đơn cùng lớn nhất hoặc nhiều nguồn trả chính phù hợp, trợ lý yêu cầu RM chọn hóa đơn theo mã, số tiền và ngày thu dự kiến. Hệ thống giữ số ngày đã nhập và chờ xác nhận trước khi mô phỏng.
+* `LLM_TIMEOUT_SECONDS` mặc định 15 giây và giới hạn tối đa 25 giây. Quản trị viên có thể mở **Giám sát cache của AI** để xem số lượt có dữ liệu và tỷ lệ token đọc từ cache theo model trong 60 phút gần nhất. Bảng làm mới mỗi 10 giây khi mở.
 
 ### Limitations
 * Chấm điểm phương án (`score` 0–100) theo trọng số của `recommendation-logic.md`; thành phần "điểm kỳ hạn" được định nghĩa là mức sử dụng kỳ hạn `min(1, days_used/tenor)` vì tài liệu tham chiếu không quy định công thức con.
@@ -261,7 +264,12 @@ Lần đo local trên hai API và PostgreSQL dùng chung với 10 request đồn
 
 ### Bằng chứng kiểm thử Round 2
 
-Bản production đối chiếu ban đầu là [`8653249`](https://github.com/buiTD/h4b-iuus-working-capital-agent/commit/8653249). Khi tái lập bản đang đọc, lấy mã bằng `git rev-parse --short HEAD`.
+| Mốc | Phạm vi đối chiếu |
+| --- | --- |
+| [`8653249`](https://github.com/buiTD/h4b-iuus-working-capital-agent/commit/8653249) | Mốc production ban đầu được dẫn trong tài liệu Round 2. |
+| [`067ef1e`](https://github.com/buiTD/h4b-iuus-working-capital-agent/commit/067ef1e) | Mã nguồn của các cảnh quay local và mốc kiểm chứng workspace cũ. |
+| [`1306a9d`](https://github.com/buiTD/h4b-iuus-working-capital-agent/commit/1306a9d) | Mốc merge Round 2 có cùng nội dung repo với `067ef1e`. Đoạn Stress-test quay riêng trên Vercel ghi nhận DeepSeek thật. |
+| [Nhánh phản hồi Prompt Engineering](https://github.com/buiTD/h4b-iuus-working-capital-agent/tree/prompt-engineering-feedback) | Tập thay đổi về xác nhận hóa đơn, timeout, lý do dự phòng và dashboard cache. Dùng `git rev-parse --short HEAD` để lấy đúng commit đang chạy kiểm thử. |
 
 Lượt chạy tham chiếu trên 1.350 hồ sơ mô phỏng có 1.038 phương án tài trợ có điều kiện (76,9%). 312 hồ sơ còn lại (23,1%) thuộc các kết luận khác. Phân bố gồm 120 chưa cần hành động, 115 hoãn và điều chỉnh, 50 không có tín dụng khả thi, 25 không vay vì lỗ cơ cấu và 2 theo dõi vùng đệm.
 

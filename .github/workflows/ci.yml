@@ -47,7 +47,7 @@ jobs:
       - name: Run Pytest suite, including PostgreSQL workspace integration
         env:
           H4B_REAL_DATA_DB: ${{ github.workspace }}/backend/data/working_capital.sqlite
-          H4B_TEST_POSTGRES_DSN: postgresql://workspace:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/workspace_test
+          H4B_TEST_POSTGRES_DSN: postgresql://workspace:fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/workspace_test
         run: pytest -v
 
   frontend-ci-check:
@@ -136,10 +136,13 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       H4B_DATA_DB: ${{ github.workspace }}/backend/data/working_capital.sqlite
-      H4B_APP_DATABASE_URL: postgresql://workspace:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/workspace_test
       H4B_AUTH_MODE: ${{ matrix.mode }}
       LLM_PROVIDER: none
     steps:
+      - name: Configure the PostgreSQL service URL
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: echo "H4B_APP_DATABASE_URL=postgresql://workspace:fixture@127.0.0.1:${POSTGRES_PORT}/workspace_test" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

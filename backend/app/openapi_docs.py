@@ -125,6 +125,8 @@ def _workspace_responses(path: str, method: str) -> dict[str, dict[str, Any]]:
             "404": detail("Chế độ sandbox không có đăng nhập."),
             "422": detail("Thông tin đăng nhập không hợp lệ."),
         }
+    if path == "/api/v1/advisory/cache-metrics":
+        return {"403": detail("Chỉ quản trị viên được xem số liệu cache của AI.")}
     if path == "/api/v1/auth/assignments":
         responses = {"403": detail("Chỉ Admin được quản lý phân công.")}
         if method == "post":
@@ -199,7 +201,9 @@ def install_openapi(app: FastAPI) -> None:
                     path not in {"/api/v1/auth/config", "/api/v1/auth/session"}
                     or method == "delete"
                 ):
-                    operation["security"] = [{"WorkspaceSession": []}, {}]
+                    operation["security"] = [{"WorkspaceSession": []}]
+                    if path != "/api/v1/advisory/cache-metrics":
+                        operation["security"].append({})
                     responses["401"] = {
                         "description": (
                             "Phiên đăng nhập thiếu hoặc hết hiệu lực trong chế độ phân quyền."

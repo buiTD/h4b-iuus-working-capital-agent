@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -20,6 +21,7 @@ from app.stress.models import StressTestResponse
 
 _STRESS_HINT = re.compile(r"\b(?:cham|tre|delay|stress|ve muon)\b")
 _MAIN_SOURCE_HINTS = ("nguon thu chinh", "nguon tra chinh", "nguon tra no chinh")
+_INVOICE_SUFFIX = re.compile(r"\bhoa don\s+(?:so\s+)?(\d{2,6})\b")
 _EXPLAIN_HINTS = (
     "vi sao",
     "tai sao",
@@ -63,14 +65,15 @@ def requests_root_cause(message: str) -> bool:
 def parse_rm_question(
     message: str,
     candidate_invoice_ids: list[str],
-    preferred_invoice_id: str | None = None,
     context: AdvisoryScenarioContext | None = None,
+    *,
+    named_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Map a free-text RM question to a structured action without any LLM call."""
     lowered = normalize_vietnamese(message)
     delay_days = extract_raw_delay_days_from_text(message)
     explicit = extract_invoice_tokens(message)
-    suffix = re.search(r"\bhoa don\s+(?:so\s+)?(\d{2,6})\b", lowered)
+    suffix = _INVOICE_SUFFIX.search(lowered)
     follow_up = context is not None and (
         any(hint in lowered for hint in _FOLLOW_UP_HINTS)
         or _SHORT_FOLLOW_UP.fullmatch(lowered.strip()) is not None
@@ -91,10 +94,8 @@ def parse_rm_question(
             if len(matches) == 1:
                 invoice_id = matches[0]
         elif not explicit and candidate_invoice_ids:
-            if "lon nhat" in lowered or "hoa don dau" in lowered:
-                invoice_id = candidate_invoice_ids[0]
-            elif any(hint in lowered for hint in _MAIN_SOURCE_HINTS):
-                invoice_id = preferred_invoice_id
+            if named_ids is not None:
+                invoice_id = named_ids[0] if len(named_ids) == 1 else None
             elif follow_up and context and context.invoice_id in candidate_invoice_ids:
                 invoice_id = context.invoice_id
             elif len(candidate_invoice_ids) == 1:
@@ -136,23 +137,36 @@ def parse_optimization_lever(message: str) -> OptimizeLeverRequest | None:
     return None
 
 
-def pick_preferred_candidate_id(analysis: CaseCashflowAnalysis) -> str | None:
-    """Pick the top repayment source (or largest stress candidate) for semantic prompts."""
-    if not analysis.stress_candidates:
-        return None
-    if analysis.top_option and analysis.top_option.repayment_sources:
-        candidate_set = {c.record_id for c in analysis.stress_candidates}
-        top_sources = sorted(
-            (s for s in analysis.top_option.repayment_sources if s.record_id in candidate_set),
-            key=lambda s: (-s.amount_vnd, s.expected_date, s.record_id),
+@dataclass(frozen=True)
+class NamedInvoiceChoices:
+    largest: tuple[str, ...]
+    primary: tuple[str, ...]
+
+    @classmethod
+    def from_analysis(cls, analysis: CaseCashflowAnalysis) -> NamedInvoiceChoices:
+        candidates = analysis.stress_candidates
+        max_amount = max((candidate.amount_vnd for candidate in candidates), default=None)
+        sources = (
+            {source.record_id for source in analysis.top_option.repayment_sources}
+            if analysis.top_option
+            else set()
         )
-        if top_sources:
-            return top_sources[0].record_id
-    largest = max(
-        analysis.stress_candidates,
-        key=lambda c: (c.amount_vnd, c.record_id),
-    )
-    return largest.record_id
+        return cls(
+            largest=tuple(c.record_id for c in candidates if c.amount_vnd == max_amount),
+            primary=tuple(c.record_id for c in candidates if c.record_id in sources),
+        )
+
+    def for_question(self, message: str) -> tuple[str, ...] | None:
+        text = normalize_vietnamese(message)
+        if extract_invoice_tokens(message) or _INVOICE_SUFFIX.search(text):
+            return None
+        is_largest = "lon nhat" in text or "hoa don dau" in text
+        is_primary = any(hint in text for hint in _MAIN_SOURCE_HINTS)
+        if is_primary:
+            return self.primary
+        if is_largest:
+            return self.largest
+        return None
 
 
 def build_suggested_scenarios(analysis: CaseCashflowAnalysis) -> list[SuggestedScenario]:
@@ -177,7 +191,7 @@ def build_suggested_scenarios(analysis: CaseCashflowAnalysis) -> list[SuggestedS
     suggestions: list[SuggestedScenario] = []
     seen: set[tuple[str, int]] = set()
     presets = [
-        (0, 14, "Nguồn chính chậm 14 ngày"),
+        (0, 14, "Thử chậm 14 ngày"),
         (1 if len(ordered) > 1 else 0, 21, "Kịch bản chậm 21 ngày"),
         (0, 28, "Áp lực tối đa 28 ngày"),
     ]

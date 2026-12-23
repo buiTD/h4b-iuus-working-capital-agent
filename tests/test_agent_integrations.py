@@ -82,7 +82,11 @@ def test_provider_uses_stable_prefix_and_records_cache_usage(
                 200,
                 json={
                     "content": [{"type": "text", "text": fixture_reply}],
-                    "usage": {"cache_read_input_tokens": 512},
+                    "usage": {
+                        "cache_read_input_tokens": 512,
+                        "cache_creation_input_tokens": 110,
+                        "input_tokens": 18,
+                    },
                 },
             )
         assert request.url.path == "/v1/chat/completions"
@@ -91,7 +95,7 @@ def test_provider_uses_stable_prefix_and_records_cache_usage(
             200,
             json={
                 "choices": [{"message": {"content": fixture_reply}}],
-                "usage": {"prompt_tokens_details": {"cached_tokens": 512}},
+                "usage": {"prompt_tokens": 640, "prompt_tokens_details": {"cached_tokens": 512}},
             },
         )
 
@@ -107,6 +111,7 @@ def test_provider_uses_stable_prefix_and_records_cache_usage(
         assert LLMClient(api_key="api-test-key").complete_json(messages)["action"] == "explain"
     [record] = exporter.get_finished_spans()
     assert record.attributes["iuus.llm.cached_input_tokens"] == 512
+    assert record.attributes["iuus.llm.cache_total_input_tokens"] == 640
     assert record.attributes["iuus.llm.provider"] == provider
     assert "Current question" not in str(record.attributes)
     tracer_provider.shutdown()

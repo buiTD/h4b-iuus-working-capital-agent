@@ -453,16 +453,18 @@ Response:
 | `action` | `stress_test`, `explain`, `optimize`, `clarify`, `unknown` |
 | `reply` | Diễn giải tiếng Việt; số liệu luôn lấy từ engine, đã lọc ngôn từ ngụ ý phê duyệt |
 | `llm_used`, `fallback_reason` | `fallback_reason`: `not_configured`, `timeout`, `provider_error`, `invalid_output`, `scenario_mismatch` |
-| `timed_out`, `manual_fallback` | Khi LLM quá `LLM_TIMEOUT_SECONDS` (mặc định 10s) hoặc lỗi: `{reason, endpoint, suggested_invoice_id, suggested_delay_days, candidate_invoice_ids}` để RM chạy tay |
+| `timed_out`, `manual_fallback` | Khi LLM quá `LLM_TIMEOUT_SECONDS` (mặc định 15 giây, tối đa 25 giây) hoặc lỗi: `{reason, endpoint, suggested_invoice_id, suggested_delay_days, candidate_invoice_ids}` để RM chạy tay |
 | `stress_result` | `StressTestResponse` khi `action=stress_test` |
 | `diagnosis`, `optimization` | Kết quả công cụ khi hỏi nguyên nhân / phi tín dụng |
-| `clarification` | Khi thiếu thông tin: `{invoice_id?, delay_days?, candidate_invoice_ids[]}` |
+| `clarification` | Khi thiếu hoặc mơ hồ thông tin: `{invoice_id?, delay_days?, candidate_invoice_ids[], invoice_choices[]}`. Mỗi lựa chọn có `invoice_id`, `amount_vnd` và `expected_date`. |
 | `tool_runs[]` | Công cụ đã chạy thật: `classify_request`, `cashflow_analysis`, `stress_test`, `diagnosis`, `non_credit_simulation`, `policy_lookup` |
 | `references[]` | Quy tắc nghiệp vụ được trích: `{id, title, excerpt, source}` |
 | `trace_id`, `trace_mode`, `trace_status` | Bản ghi trace trong `ai_scenario_traces` |
 | `model_usage` | Model, byte prompt, số token vào/ra/cache khi provider báo và số lượng dữ liệu ngữ cảnh. `null` khi chưa thử gọi provider. API trace cũng trả thông tin này, giữ tương thích với các bản ghi cũ. |
 
 Không cấu hình LLM: hệ thống phân loại câu hỏi theo quy tắc. Ví dụ câu được hiểu: “Nếu nguồn thu lớn nhất về chậm 14 ngày thì sao?”, “Nếu tăng lên 21 ngày thì sao?”, “Vì sao doanh nghiệp cần vay?”, “Phương án nào phù hợp nhất?”, “Làm sao giảm nhu cầu vay?”.
+
+Khi có nhiều hóa đơn cùng lớn nhất hoặc nhiều nguồn trả chính đủ điều kiện, API trả `clarify`, giữ số ngày và chờ RM chọn trước khi mô phỏng.
 
 Lỗi: hóa đơn ngoài hồ sơ hoặc `delay_days` ngoài 1–28 → `422`.
 
@@ -471,13 +473,17 @@ Lỗi: hóa đơn ngoài hồ sơ hoặc `delay_days` ngoài 1–28 → `422`.
 Tối đa 3 kịch bản 1-click:
 
 ```json
-[{"label": "Nguồn chính chậm 14 ngày (AR-SME0009-0055)", "prompt": "Nếu hóa đơn AR-SME0009-0055 về chậm 14 ngày thì sao?",
+[{"label": "Thử chậm 14 ngày (AR-SME0009-0055)", "prompt": "Nếu hóa đơn AR-SME0009-0055 về chậm 14 ngày thì sao?",
   "invoice_id": "AR-SME0009-0055", "delay_days": 14, "amount_vnd": 729222000, "expected_date": "2026-12-26"}]
 ```
 
 ### 10.4 `GET /api/v1/advisory/{sme_id}/traces?limit=20`
 
 `limit` 1–100. `ScenarioTraceOut[]`: `trace_id, sme_id, question_masked, mode, status, model_name, action, parsed_invoice_id, parsed_delay_days, repayment_broken, risk_increased, error_detail, latency_ms, created_at`. Lọc cứng theo `sme_id`.
+
+### 10.5 `GET /api/v1/advisory/cache-metrics`
+
+Yêu cầu phiên đăng nhập quản trị viên. Trả tổng hợp 60 phút gần nhất theo cặp nhà cung cấp và model, gồm lượt có log, lượt báo đủ số liệu, lượt có cache hit, tổng token đầu vào và token đọc từ cache. Kết quả chỉ chứa số liệu tổng hợp, tối đa 1.000 lượt có log mới nhất. Phản hồi có `Cache-Control: private, no-store`.
 
 ---
 
@@ -594,7 +600,7 @@ MVP gọi LLM nếu đã cấu hình. CIC, Core Banking và e-Invoice dùng các
 | `H4B_CONSENT_MODE` | `store` (Vercel: `token`) | Mục 2.2 |
 | `H4B_REVIEW_FOUR_EYES` | tắt | `1` bắt buộc RM phê duyệt khác RM gửi duyệt |
 | `H4B_STATE_SECRET` | khóa sandbox | Khóa ký token. **Đặt trên Vercel** (Project → Settings → Environment Variables) |
-| `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS` | trống / `10` | Bật trợ lý AI (mục 10) |
+| `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT_SECONDS` | trống / `15` | Bật trợ lý AI (mục 10). Timeout tối đa 25 giây. |
 | `DEEPSEEK_API_KEY`, `LLM_ROUTER_MODEL` | trống / `deepseek-flash` | Dùng khi `LLM_PROVIDER=deepseek`. Key đặt trong secret của backend, không commit |
 | `LLM_DEEPSEEK_RPM`, `LLM_DEEPSEEK_DAILY_CALLS` | `12` / `60` | Hạn mức gọi DeepSeek mỗi phút / mỗi ngày; `0` tắt gọi DeepSeek |
 

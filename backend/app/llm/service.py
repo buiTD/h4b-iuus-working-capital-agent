@@ -36,6 +36,7 @@ from app.llm.models import (
     AdvisoryChatResponse,
     AdvisoryPlan,
     AdvisoryScenarioContext,
+    ClarificationInvoice,
     FallbackReason,
     ManualFallbackOption,
     ModelUsage,
@@ -116,15 +117,16 @@ class AdvisoryService:
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
         if context and (context.sme_id != normalized or context.invoice_id not in candidate_ids):
             raise ValueError("Kịch bản trước đó không thuộc hồ sơ đang xem")
-        preferred_id = fallback.pick_preferred_candidate_id(analysis)
         masked_message = mask_pii_for_prompt(message)
+        choices = fallback.NamedInvoiceChoices.from_analysis(analysis)
+        named_ids = choices.for_question(masked_message)
 
         with tracer.start_as_current_span(
             "advisory.retrieve", record_exception=False, set_status_on_exception=False
         ) as retrieval:
             references = retrieve_policies(masked_message)
             retrieval.set_attribute("iuus.reference.count", len(references))
-        outcome = self._parse_question(masked_message, analysis, preferred_id, context, references)
+        outcome = self._parse_question(masked_message, analysis, choices, context, references)
         model_usage = self._llm.last_usage
         if model_usage is not None:
             model_usage = model_usage.model_copy(
@@ -139,7 +141,7 @@ class AdvisoryService:
         plan = outcome.plan
         action = plan.action
         manual_fallback = (
-            self._build_manual_fallback(normalized, preferred_id, candidate_ids, outcome)
+            self._build_manual_fallback(normalized, candidate_ids, outcome)
             if outcome.timed_out or outcome.mode == "error_fallback"
             else None
         )
@@ -183,13 +185,35 @@ class AdvisoryService:
             if delay_days is not None and not 1 <= delay_days <= 28:
                 delay_days = None
             invoice_id = plan.invoice_id if plan.invoice_id in candidate_ids else None
+            relevant_ids = list(named_ids) if named_ids else candidate_ids
             clarification = ScenarioClarification(
-                candidate_invoice_ids=candidate_ids,
+                candidate_invoice_ids=relevant_ids,
                 invoice_id=invoice_id,
                 delay_days=delay_days,
+                invoice_choices=[
+                    ClarificationInvoice(
+                        invoice_id=choice.record_id,
+                        amount_vnd=choice.amount_vnd,
+                        expected_date=choice.expected_date,
+                    )
+                    for choice in analysis.stress_candidates
+                    if choice.record_id in relevant_ids and invoice_id is None
+                ],
             )
             if not candidate_ids:
                 reply = "Hồ sơ chưa có hóa đơn khớp với dự báo. Vui lòng kiểm tra dữ liệu gốc."
+            elif named_ids is not None and len(named_ids) > 1:
+                instruction = (
+                    f"để thử kịch bản chậm {delay_days} ngày"
+                    if delay_days is not None
+                    else "và nhập số ngày chậm từ 1 đến 28"
+                )
+                reply = (
+                    f"Có {len(named_ids)} khoản thu khớp với mô tả. "
+                    f"Bạn chọn một hóa đơn {instruction}."
+                )
+            elif named_ids == ():
+                reply = "Chưa xác định được khoản thu theo mô tả. Bạn chọn hóa đơn muốn mô phỏng."
             elif invoice_id is None and delay_days is None:
                 reply = "Bạn muốn thử khoản thu nào? Hãy chọn hóa đơn và số ngày chậm từ 1 đến 28."
             elif invoice_id is None:
@@ -234,9 +258,6 @@ class AdvisoryService:
                 "• Giải thích: 'Vì sao doanh nghiệp cần vay?', 'Phương án nào phù hợp nhất?'\n"
                 "• Phi tín dụng: 'Làm sao giảm nhu cầu vay?'"
             )
-
-        if outcome.timed_out and manual_fallback is not None:
-            reply += "\n\nAI phản hồi chậm nên câu hỏi được xử lý theo quy tắc của hồ sơ."
 
         if check_consent is not None:
             check_consent()
@@ -287,15 +308,21 @@ class AdvisoryService:
         self,
         masked_message: str,
         analysis: CaseCashflowAnalysis,
-        preferred_id: str | None,
+        choices: fallback.NamedInvoiceChoices,
         previous: AdvisoryScenarioContext | None,
         references: list[PolicyReference],
     ) -> _ParseOutcome:
         """Parse via LLM when configured; fall back deterministically with typed trace status."""
+        self._llm.last_usage = None
         candidate_ids = [c.record_id for c in analysis.stress_candidates]
+        named_ids = choices.for_question(masked_message)
         local = AdvisoryPlan.model_validate(
-            fallback.parse_rm_question(masked_message, candidate_ids, preferred_id, previous)
+            fallback.parse_rm_question(
+                masked_message, candidate_ids, context=previous, named_ids=named_ids
+            )
         )
+        if local.action == "clarify" and named_ids is not None and len(named_ids) != 1:
+            return _ParseOutcome(local, False, "fallback", "fallback_success")
         if not self._llm.is_configured:
             return _ParseOutcome(
                 plan=local,
@@ -305,7 +332,7 @@ class AdvisoryService:
                 fallback_reason="not_configured",
             )
 
-        context = self._build_untrusted_context(analysis, preferred_id, previous, references)
+        context = self._build_untrusted_context(analysis, choices, previous, references)
         messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         for shot in FEW_SHOT_EXAMPLES:
             messages.append({"role": "user", "content": shot["user"]})
@@ -331,8 +358,8 @@ class AdvisoryService:
                     fallback.parse_rm_question(
                         f"stress {masked_message}",
                         candidate_ids,
-                        preferred_id,
-                        previous,
+                        context=previous,
+                        named_ids=named_ids,
                     )
                 )
                 if plan != grounded:
@@ -398,32 +425,25 @@ class AdvisoryService:
     @staticmethod
     def _build_untrusted_context(
         analysis: CaseCashflowAnalysis,
-        preferred_id: str | None,
+        choices: fallback.NamedInvoiceChoices,
         previous: AdvisoryScenarioContext | None,
         references: list[PolicyReference],
     ) -> str:
-        repay_ids = (
-            {s.record_id for s in analysis.top_option.repayment_sources}
-            if analysis.top_option
-            else set()
-        )
         candidates_payload = [
             {
                 "record_id": cand.record_id,
                 "kind": cand.kind,
                 "expected_date": cand.expected_date,
                 "amount_vnd": cand.amount_vnd,
-                "in_primary_repayment_sources": cand.record_id in repay_ids,
+                "in_primary_repayment_sources": cand.record_id in choices.primary,
             }
             for cand in analysis.stress_candidates
         ]
         raw = json.dumps(
             {
                 "stress_candidates": candidates_payload,
-                "largest_collection_id": (
-                    candidates_payload[0]["record_id"] if candidates_payload else None
-                ),
-                "primary_repayment_id": preferred_id,
+                "largest_collection_id": choices.largest[0] if len(choices.largest) == 1 else None,
+                "primary_repayment_id": choices.primary[0] if len(choices.primary) == 1 else None,
                 "previous_scenario": previous.model_dump(exclude={"sme_id"}) if previous else None,
                 "policy_references": [reference.model_dump() for reference in references],
             },
@@ -434,7 +454,6 @@ class AdvisoryService:
     def _build_manual_fallback(
         self,
         sme_id: str,
-        preferred_id: str | None,
         candidate_ids: list[str],
         outcome: _ParseOutcome,
     ) -> ManualFallbackOption:
@@ -449,12 +468,16 @@ class AdvisoryService:
         if outcome.timed_out:
             reason = f"AI vượt quá thời gian chờ {self._llm.timeout_seconds:.0f}s."
         else:
-            reason = reasons.get(outcome.error_detail or "", "Lượt gọi AI không hoàn tất.")
+            reason = reasons.get(outcome.error_detail or "", "Kết nối với mô hình AI bị gián đoạn.")
         return ManualFallbackOption(
-            reason=f"{reason} RM có thể chạy kịch bản stress-test thủ công bằng nút hoặc endpoint.",
+            reason=reason,
             endpoint=f"/api/v1/stress-test/{sme_id}",
-            suggested_invoice_id=preferred_id or (candidate_ids[0] if candidate_ids else None),
-            suggested_delay_days=14,
+            suggested_invoice_id=outcome.plan.invoice_id
+            if outcome.plan.invoice_id in candidate_ids
+            else None,
+            suggested_delay_days=outcome.plan.delay_days
+            if outcome.plan.delay_days is not None and 1 <= outcome.plan.delay_days <= 28
+            else 14,
             candidate_invoice_ids=candidate_ids[:5],
         )
 

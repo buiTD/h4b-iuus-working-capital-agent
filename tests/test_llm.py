@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from tests.test_cashflow import _seed_full_26_weeks
 
+from app.cashflow.models import RepaymentSource
 from app.config import NON_APPROVAL_DISCLAIMER
 from app.llm import fallback
 from app.llm.client import LLMClient, LLMTimeoutError
@@ -91,9 +93,58 @@ def test_llm_provider_has_a_wall_clock_timeout(monkeypatch: pytest.MonkeyPatch) 
             pytest.fail("The provider request should have been cancelled")
 
     monkeypatch.setattr("app.llm.client.httpx.AsyncClient", SlowProvider)
-    assert LLMClient(timeout=30).timeout_seconds == 10
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
+    assert LLMClient().timeout_seconds == 15
+    assert LLMClient(timeout=30).timeout_seconds == 25
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "22")
+    assert LLMClient().timeout_seconds == 22
     with pytest.raises(LLMTimeoutError):
         LLMClient(api_key="fake", model="fake", timeout=0.01).complete_json([])
+
+
+@pytest.mark.parametrize(
+    ("description", "matched"),
+    [
+        ("khoản thu lớn nhất", ["AR-T-1", "AR-T-2"]),
+        ("nguồn thu chính", ["AR-T-1", "AR-T-3"]),
+    ],
+)
+def test_repayment_ties_require_rm_confirmation(
+    synthetic_db_path: Path, monkeypatch: pytest.MonkeyPatch, description: str, matched: list[str]
+) -> None:
+    candidates = [
+        RepaymentSource(
+            record_id=f"AR-T-{number}",
+            kind="accounts_receivable",
+            expected_date=f"2026-12-0{number}",
+            amount_vnd=amount,
+        )
+        for number, amount in enumerate((10_000_000, 10_000_000, 5_000_000), start=1)
+    ]
+    analysis = SimpleNamespace(
+        stress_candidates=candidates,
+        top_option=SimpleNamespace(repayment_sources=[candidates[0], candidates[2]]),
+    )
+    monkeypatch.setattr("app.llm.tools.CaseTools.analyze", lambda *_: analysis)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    model = LLMClient(api_key="test", model="test")
+
+    def must_not_call(*_args):
+        pytest.fail("An ambiguous invoice must be confirmed before the model or stress calculation")
+
+    monkeypatch.setattr(model, "complete_json", must_not_call)
+    monkeypatch.setattr("app.llm.tools.CaseTools.stress", must_not_call)
+    response = AdvisoryService(synthetic_db_path, llm_client=model).chat(
+        "SME_TRADING", f"Nếu {description} về chậm 14 ngày thì sao?"
+    )
+    assert response.action == "clarify"
+    assert response.stress_result is None and response.fallback_reason is None
+    assert response.clarification is not None
+    assert response.clarification.invoice_id is None
+    assert response.clarification.delay_days == 14
+    assert response.clarification.candidate_invoice_ids == matched
+    assert [item.invoice_id for item in response.clarification.invoice_choices] == matched
+    assert response.clarification.invoice_choices[0].amount_vnd == 10_000_000
 
 
 def test_advisory_chat_fallback_stress_test(client: TestClient, synthetic_db_path: Path) -> None:

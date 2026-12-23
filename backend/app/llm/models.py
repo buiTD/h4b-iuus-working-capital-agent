@@ -39,10 +39,17 @@ class AdvisoryChatRequest(BaseModel):
     non_credit: OptimizeRequest | None = None
 
 
+class ClarificationInvoice(BaseModel):
+    invoice_id: str
+    amount_vnd: int
+    expected_date: str
+
+
 class ScenarioClarification(BaseModel):
     candidate_invoice_ids: list[str]
     invoice_id: str | None = None
     delay_days: int | None = None
+    invoice_choices: list[ClarificationInvoice] = Field(default_factory=list)
 
 
 class ManualFallbackOption(BaseModel):
@@ -87,9 +94,27 @@ class ModelUsage(BaseModel):
     output_tokens: int | None = None
     output_limit_tokens: int | None = None
     cached_input_tokens: int | None = None
+    cache_total_input_tokens: int | None = None
     candidate_count: int = 0
     policy_excerpt_count: int = 0
     includes_previous_scenario: bool = False
+
+
+class ModelCacheSummary(BaseModel):
+    provider: str
+    model: str
+    observed_calls: int = 0
+    measured_calls: int = 0
+    hit_calls: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+
+
+class CacheDashboard(BaseModel):
+    window_minutes: int
+    refreshed_at: str
+    sample_limited: bool
+    models: list[ModelCacheSummary]
 
 
 class ScenarioTraceOut(BaseModel):
